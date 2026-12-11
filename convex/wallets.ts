@@ -564,21 +564,21 @@ export const initiateWithdrawal = action({
 
     const secretKey = process.env.PAYSTACK_SECRET_KEY;
 
-    // 2. Mock mode if no secret key configured
+    // 2. Require configured Paystack secret key before processing withdrawals
     if (!secretKey) {
-      const mockRef = `ref_mock_${Date.now()}`;
-      const mockTransfer = `TRF_mock_${Date.now()}`;
-      await ctx.runMutation(internal.wallets.completeWithdrawalInternal, {
+      await ctx.runMutation(internal.wallets.revertWithdrawalInternal, {
+        storeId: args.storeId,
         transactionId,
-        paystackTransferCode: mockTransfer,
-        paystackReference: mockRef,
+        amount: args.amount,
+        reason: "PAYSTACK_SECRET_KEY is not configured",
       });
       return {
-        success: true,
-        message: `Payout of ₦${args.amount.toLocaleString()} processed successfully (Development Mode).`,
-        transferCode: mockTransfer,
+        success: false,
+        message: "Paystack is not configured. Please contact support.",
       };
     }
+
+    const isTestEnv = secretKey.startsWith("sk_test_");
 
     // 3. Call Paystack Transfer API
     try {
@@ -607,18 +607,23 @@ export const initiateWithdrawal = action({
         const errorMsg = data.message || "Paystack transfer request failed";
         console.error("[Paystack Transfer Error]:", data);
 
-        // If sandbox has zero balance, simulate test transfer completion for smooth dev
-        if (data.message && data.message.toLowerCase().includes("balance")) {
-          console.warn("[Paystack Transfer Warning]: Insufficient balance on Paystack integration, completing as test transfer.");
+        // Only simulate zero-balance transfers in Paystack test mode (never in live mode)
+        if (
+          isTestEnv &&
+          data.message &&
+          data.message.toLowerCase().includes("balance")
+        ) {
+          console.warn("[Paystack Transfer Warning]: Insufficient balance on Paystack test integration, completing as test transfer.");
+          const simCode = `TRF_sim_${Date.now()}`;
           await ctx.runMutation(internal.wallets.completeWithdrawalInternal, {
             transactionId,
-            paystackTransferCode: `TRF_sim_${Date.now()}`,
+            paystackTransferCode: simCode,
             paystackReference: reference,
           });
           return {
             success: true,
             message: `Payout of ₦${args.amount.toLocaleString()} initiated (Sandbox Simulation).`,
-            transferCode: `TRF_sim_${Date.now()}`,
+            transferCode: simCode,
           };
         }
 
