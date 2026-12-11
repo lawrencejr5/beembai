@@ -30,6 +30,20 @@ export const GIGL_STATIONS: Record<string, GIGLStationInfo> = {
     latitude: 9.0765,
     longitude: 7.3986,
   },
+  "federal capital territory": {
+    stationId: 3,
+    stationName: "ABUJA",
+    stateName: "FCT",
+    latitude: 9.0765,
+    longitude: 7.3986,
+  },
+  "fct abuja": {
+    stationId: 3,
+    stationName: "ABUJA",
+    stateName: "FCT",
+    latitude: 9.0765,
+    longitude: 7.3986,
+  },
   rivers: {
     stationId: 30,
     stationName: "PORT HARCOURT",
@@ -488,14 +502,17 @@ export const GIGL_STATIONS: Record<string, GIGLStationInfo> = {
 };
 
 /**
- * Resolves an address input string or state/city to a known GIGL Station and GPS coordinates.
+ * Finds a known GIGL Station and GPS coordinates for a state or city without defaulting.
  */
-export function resolveGIGLStation(stateOrCity?: string): GIGLStationInfo {
+export function findGIGLStation(stateOrCity?: string): GIGLStationInfo | null {
   if (!stateOrCity) {
-    return GIGL_STATIONS["lagos"];
+    return null;
   }
 
   const clean = stateOrCity.toLowerCase().trim();
+  if (!clean) {
+    return null;
+  }
 
   // Exact match
   if (GIGL_STATIONS[clean]) {
@@ -509,6 +526,12 @@ export function resolveGIGLStation(stateOrCity?: string): GIGLStationInfo {
     }
   }
 
-  // Default fallback to Lagos headquarters
-  return GIGL_STATIONS["lagos"];
+  return null;
+}
+
+/**
+ * Resolves an address input string or state/city to a known GIGL Station and GPS coordinates.
+ */
+export function resolveGIGLStation(stateOrCity?: string): GIGLStationInfo {
+  return findGIGLStation(stateOrCity) ?? GIGL_STATIONS["lagos"];
 }

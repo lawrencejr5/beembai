@@ -276,6 +276,13 @@ export default defineSchema({
     updatedAt: v.number(),
   }),
 
+  giglTokens: defineTable({
+    baseUrl: v.string(),
+    token: v.string(),
+    expiresAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  }).index("by_baseUrl", ["baseUrl"]),
+
   storeWallets: defineTable({
     storeId: v.id("stores"),
     balance: v.number(),             // Total ledger balance in NGN (escrow + available)

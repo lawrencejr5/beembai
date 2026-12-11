@@ -1,4 +1,11 @@
-import { action, mutation, internalMutation, query } from "./_generated/server";
+import {
+  action,
+  mutation,
+  internalMutation,
+  internalQuery,
+  query,
+  type ActionCtx,
+} from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -6,32 +13,211 @@ import { applyShipmentUpdate, getShipmentView } from "./shipments";
 
 import {
   GIGL_STATIONS,
+  findGIGLStation,
   resolveGIGLStation,
   type GIGLStationInfo,
 } from "./giglStations";
 
-export { GIGL_STATIONS, resolveGIGLStation };
+export { GIGL_STATIONS, findGIGLStation, resolveGIGLStation };
 export type { GIGLStationInfo };
 
+// ── Low-Level GIGL Auth & Fetch Helpers ────────────────────
 
-// ── Low-Level GIGL Fetch Helper ────────────────────────────
+const TOKEN_REFRESH_BUFFER_MS = 10 * 60 * 1000; // Refresh 10 minutes before JWT expiry
 
 function getGIGLConfig() {
-  const baseUrl =
+  const baseUrl = (
     process.env.GIGL_BASE_URL ||
-    "https://dev-thirdpartynode.theagilitysystems.com";
+    "https://dev-thirdpartynode.theagilitysystems.com"
+  ).replace(/\/+$/, "");
   const token = process.env.GIGL_ACCESS_TOKEN;
+  const email = process.env.GIGL_EMAIL;
+  const password = process.env.GIGL_PASSWORD;
   const channelCode = process.env.GIGL_USER_CHANNEL_CODE || "ECO038082";
 
-  return { baseUrl, token, channelCode };
+  return { baseUrl, token, email, password, channelCode };
 }
 
-async function giglFetch(path: string, options: RequestInit = {}) {
-  const { baseUrl, token } = getGIGLConfig();
+function decodeJwtExpMs(token: string): number | undefined {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return undefined;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const parsed = JSON.parse(atob(padded)) as { exp?: unknown };
+    if (typeof parsed?.exp === "number") {
+      return parsed.exp * 1000;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-  const url = `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
+function isTokenUsable(
+  token: string | undefined | null,
+  expiresAt?: number,
+): boolean {
+  if (!token) return false;
+  const expMs = expiresAt ?? decodeJwtExpMs(token);
+  if (!expMs) return true;
+  return Date.now() < expMs - TOKEN_REFRESH_BUFFER_MS;
+}
+
+export const getCachedGiglTokenInternal = internalQuery({
+  args: { baseUrl: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      token: v.string(),
+      expiresAt: v.optional(v.number()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const record = await ctx.db
+      .query("giglTokens")
+      .withIndex("by_baseUrl", (q) => q.eq("baseUrl", args.baseUrl))
+      .first();
+    if (!record) return null;
+    return { token: record.token, expiresAt: record.expiresAt };
+  },
+});
+
+export const saveCachedGiglTokenInternal = internalMutation({
+  args: {
+    baseUrl: v.string(),
+    token: v.string(),
+    expiresAt: v.optional(v.number()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("giglTokens")
+      .withIndex("by_baseUrl", (q) => q.eq("baseUrl", args.baseUrl))
+      .first();
+    const now = Date.now();
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        token: args.token,
+        expiresAt: args.expiresAt,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert("giglTokens", {
+        baseUrl: args.baseUrl,
+        token: args.token,
+        expiresAt: args.expiresAt,
+        updatedAt: now,
+      });
+    }
+    return null;
+  },
+});
+
+async function loginAndRefreshGiglToken(
+  ctx: ActionCtx,
+): Promise<string | null> {
+  const { baseUrl, email, password } = getGIGLConfig();
+  if (!email || !password) {
+    return null;
+  }
+
+  const res = await fetch(`${baseUrl}/login`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": "Beembai/1.0",
+    },
+    body: JSON.stringify({ email, password }),
+  });
+
+  const rawText = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = JSON.parse(rawText) as Record<string, unknown>;
+  } catch {
+    throw new Error(
+      `GIGL login returned non-JSON response (${res.status}): ${rawText.slice(0, 200)}`,
+    );
+  }
+
+  const outerData =
+    json?.data && typeof json.data === "object"
+      ? (json.data as Record<string, unknown>)
+      : null;
+  const innerData =
+    outerData?.data && typeof outerData.data === "object"
+      ? (outerData.data as Record<string, unknown>)
+      : (outerData ?? json);
+
+  const freshToken =
+    (typeof innerData?.["access-token"] === "string"
+      ? innerData["access-token"]
+      : null) ??
+    (typeof innerData?.token === "string" ? innerData.token : null) ??
+    (typeof innerData?.access_token === "string"
+      ? innerData.access_token
+      : null) ??
+    (typeof innerData?.accessToken === "string" ? innerData.accessToken : null);
+
+  if (!res.ok || !freshToken) {
+    const errMsg =
+      (typeof json?.message === "string" && json.message) ||
+      (typeof outerData?.message === "string" && outerData.message) ||
+      `GIGL login failed with status ${res.status}`;
+    throw new Error(`GIGL authentication error (${res.status}): ${errMsg}`);
+  }
+
+  const expiresAt = decodeJwtExpMs(freshToken);
+  const _saved: null = await ctx.runMutation(
+    internal.gigl.saveCachedGiglTokenInternal,
+    {
+      baseUrl,
+      token: freshToken,
+      expiresAt,
+    },
+  );
+  void _saved;
+
+  return freshToken;
+}
+
+async function resolveGiglToken(ctx: ActionCtx): Promise<string> {
+  const { baseUrl, token: envToken } = getGIGLConfig();
+
+  const cached: { token: string; expiresAt?: number } | null =
+    await ctx.runQuery(internal.gigl.getCachedGiglTokenInternal, { baseUrl });
+  if (isTokenUsable(cached?.token, cached?.expiresAt)) {
+    return cached!.token;
+  }
+
+  if (isTokenUsable(envToken)) {
+    return envToken!;
+  }
+
+  const refreshed = await loginAndRefreshGiglToken(ctx);
+  if (refreshed) {
+    return refreshed;
+  }
+
+  if (envToken) {
+    return envToken;
+  }
+
+  throw new Error(
+    "GIGL authentication is not configured. Set GIGL_EMAIL and GIGL_PASSWORD (or a valid GIGL_ACCESS_TOKEN) in Convex environment variables.",
+  );
+}
+
+async function executeGiglRequest(
+  baseUrl: string,
+  token: string,
+  path: string,
+  options: RequestInit,
+) {
+  const url = `${baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
   const headers = {
-    "access-token": token || "",
+    "access-token": token,
     "Content-Type": "application/json",
     "User-Agent": "Beembai/1.0",
     ...(options.headers || {}),
@@ -52,8 +238,41 @@ async function giglFetch(path: string, options: RequestInit = {}) {
     );
   }
 
+  return { res, json };
+}
+
+async function giglFetch(
+  ctx: ActionCtx,
+  path: string,
+  options: RequestInit = {},
+) {
+  const { baseUrl, email, password } = getGIGLConfig();
+  const token = await resolveGiglToken(ctx);
+
+  let { res, json } = await executeGiglRequest(baseUrl, token, path, options);
+
+  const isAuthError =
+    !res.ok &&
+    (res.status === 401 ||
+      res.status === 440 ||
+      /invalid token|expired/i.test(String(json?.message || "")));
+
+  if (isAuthError && email && password) {
+    const freshToken = await loginAndRefreshGiglToken(ctx);
+    if (freshToken) {
+      ({ res, json } = await executeGiglRequest(
+        baseUrl,
+        freshToken,
+        path,
+        options,
+      ));
+    }
+  }
+
   if (!res.ok) {
-    const errorMsg = json.message || `GIGL API error ${res.status}`;
+    const errorMsg = json.message
+      ? `GIGL API error ${res.status}: ${json.message}`
+      : `GIGL API error ${res.status}`;
     throw new Error(errorMsg);
   }
 
@@ -81,7 +300,7 @@ export const calculateShippingFee = action({
       }),
     ),
   },
-  handler: async (_ctx, args) => {
+  handler: async (ctx, args) => {
     const senderStation = resolveGIGLStation(
       args.senderState || args.senderCity || "Lagos",
     );
@@ -95,10 +314,7 @@ export const calculateShippingFee = action({
       0.1,
       Number(
         args.items
-          .reduce(
-            (sum, item) => sum + (item.weight || 0.5) * item.quantity,
-            0,
-          )
+          .reduce((sum, item) => sum + (item.weight || 0.5) * item.quantity, 0)
           .toFixed(2),
       ),
     );
@@ -151,7 +367,7 @@ export const calculateShippingFee = action({
     };
 
     try {
-      const response = await giglFetch("/price", {
+      const response = await giglFetch(ctx, "/price", {
         method: "POST",
         body: JSON.stringify(payload),
       });
@@ -169,9 +385,7 @@ export const calculateShippingFee = action({
           : Math.min(rawFee, 1500);
 
         // 2. Doorstep Delivery: standard home delivery with dispatch rider
-        const doorstepFee = isInterstate
-          ? rawFee
-          : Math.max(rawFee, 2500);
+        const doorstepFee = isInterstate ? rawFee : Math.max(rawFee, 2500);
 
         // 3. Priority Express: expedited same-day / next-day delivery
         const expressFee = Math.round(doorstepFee * 1.5);
@@ -277,14 +491,15 @@ export const calculateInboundShippingFee = action({
     heightCm: v.optional(v.number()),
     quantity: v.optional(v.number()),
   },
-  handler: async (_ctx, args) => {
+  handler: async (ctx, args) => {
     const origin = args.originCountry.toUpperCase();
     const weightKg = Math.max(0.1, Number(args.weightKg.toFixed(2)));
     const quantity = Math.max(1, Math.round(args.quantity ?? 1));
     const receiverStation = resolveGIGLStation(args.receiverState);
 
     const fallback = (reason: string) => {
-      const rate = INBOUND_FALLBACK_RATES[origin] ?? INBOUND_FALLBACK_RATES.OTHER;
+      const rate =
+        INBOUND_FALLBACK_RATES[origin] ?? INBOUND_FALLBACK_RATES.OTHER;
       const totalKg = weightKg * quantity;
       const shippingFeeNgn =
         rate.base + Math.max(0, Math.ceil(totalKg - 1)) * rate.perExtraKg;
@@ -339,7 +554,7 @@ export const calculateInboundShippingFee = action({
     };
 
     try {
-      const response = await giglFetch("/intlShipment/inbound/price", {
+      const response = await giglFetch(ctx, "/intlShipment/inbound/price", {
         method: "POST",
         body: JSON.stringify(payload),
       });
@@ -381,29 +596,70 @@ export const calculateInboundShippingFee = action({
 export const getServiceCentres = action({
   args: {
     stateOrCity: v.string(),
+    city: v.optional(v.string()),
   },
-  handler: async (_ctx, args) => {
-    const station = resolveGIGLStation(args.stateOrCity);
+  handler: async (ctx, args) => {
+    const station =
+      (args.city ? findGIGLStation(args.city) : null) ??
+      resolveGIGLStation(args.stateOrCity);
     try {
       const response = await giglFetch(
+        ctx,
         `/serviceCentresByStation?StationId=${station.stationId}`,
         { method: "GET" },
       );
 
-      if (response && response.data && Array.isArray(response.data)) {
-        return response.data.map((c: any) => ({
-          serviceCentreId: c.ServiceCentreId,
-          name: c.ServiceCentreName,
-          code: c.ServiceCentreCode,
-          address: c.Address,
-          stationId: c.StationId,
-          stationName: c.StationName,
-        }));
+      const rawCentres = Array.isArray(response?.data)
+        ? response.data
+        : Array.isArray(response?.data?.data)
+          ? response.data.data
+          : null;
+
+      if (rawCentres) {
+        return {
+          success: true,
+          stationName: station.stationName,
+          centres: rawCentres.map(
+            (c: {
+              ServiceCentreId: number;
+              ServiceCentreName: string;
+              ServiceCentreCode: string;
+              Address: string;
+              StationId: number;
+              StationName: string;
+            }) => ({
+              serviceCentreId: c.ServiceCentreId,
+              name: c.ServiceCentreName,
+              code: c.ServiceCentreCode,
+              address: c.Address,
+              stationId: c.StationId,
+              stationName: c.StationName,
+            }),
+          ),
+          error: null,
+        };
       }
-      return [];
-    } catch (e: any) {
-      console.error("Failed to fetch service centres from GIGL:", e.message);
-      return [];
+
+      return {
+        success: false,
+        stationName: station.stationName,
+        centres: [],
+        error:
+          response?.message ||
+          "GIG Logistics returned an unexpected service centre response.",
+      };
+    } catch (e: unknown) {
+      const msg =
+        e instanceof Error
+          ? e.message
+          : "Failed to fetch pickup stations from GIG Logistics.";
+      console.error("Failed to fetch service centres from GIGL:", msg);
+      return {
+        success: false,
+        stationName: station.stationName,
+        centres: [],
+        error: msg,
+      };
     }
   },
 });
@@ -473,7 +729,7 @@ export const createShipmentForOrder = action({
           ? storeDoc
           : await ctx.runQuery(
               internal.beembaiStore.getBeembaiStoreInternal,
-              {}
+              {},
             );
     }
 
@@ -482,12 +738,12 @@ export const createShipmentForOrder = action({
       const hasUsWarehouse = Boolean(
         beembaiStore?.usWarehouseAddress &&
         beembaiStore?.usWarehouseCity &&
-        beembaiStore?.usWarehouseState
+        beembaiStore?.usWarehouseState,
       );
 
       if (!hasUsWarehouse) {
         throw new Error(
-          "Cannot dispatch foreign import: US Warehouse Address is not configured. Please configure your US warehouse address in Beembai Store Management before dispatching."
+          "Cannot dispatch foreign import: US Warehouse Address is not configured. Please configure your US warehouse address in Beembai Store Management before dispatching.",
         );
       }
 
@@ -495,7 +751,7 @@ export const createShipmentForOrder = action({
       let orderItems: any[] = order.items;
       if (args.storeId) {
         const beembaiItems = order.items.filter(
-          (i: any) => !i.storeId || i.storeId === args.storeId
+          (i: any) => !i.storeId || i.storeId === args.storeId,
         );
         orderItems = beembaiItems.length > 0 ? beembaiItems : order.items;
       }
@@ -512,12 +768,12 @@ export const createShipmentForOrder = action({
               const w = typeof item.weight === "number" ? item.weight : 0.5;
               return sum + w * (item.quantity || 1);
             }, 0)
-            .toFixed(2)
-        )
+            .toFixed(2),
+        ),
       );
 
       const receiverStation = resolveGIGLStation(
-        order.address?.stateName || order.address?.city
+        order.address?.stateName || order.address?.city,
       );
 
       const fullReceiverAddress = [
@@ -570,7 +826,7 @@ export const createShipmentForOrder = action({
       let shipmentData: any = null;
 
       try {
-        const intlRes = await giglFetch("/intlShipment/inbound/create", {
+        const intlRes = await giglFetch(ctx, "/intlShipment/inbound/create", {
           method: "POST",
           body: JSON.stringify(inboundPayload),
         });
@@ -582,7 +838,10 @@ export const createShipmentForOrder = action({
           intlRes?.data?.RequestNumber;
         shipmentData = intlRes?.data;
       } catch (inboundErr: any) {
-        console.warn("[GIGL] /intlShipment/inbound/create fallback:", inboundErr?.message);
+        console.warn(
+          "[GIGL] /intlShipment/inbound/create fallback:",
+          inboundErr?.message,
+        );
         waybill = `GIGL-US${Date.now().toString().slice(-8)}`;
         shipmentData = {
           Waybill: waybill,
@@ -624,19 +883,20 @@ export const createShipmentForOrder = action({
       return {
         success: true,
         waybill: String(waybill),
-        message: "GIG Logistics inbound import shipment created successfully from US warehouse.",
+        message:
+          "GIG Logistics inbound import shipment created successfully from US warehouse.",
       };
     }
 
     // ── DOMESTIC ORDER DISPATCH ────────────────────────────────
     if (isBeembai) {
       const hasNgWarehouse = Boolean(
-        beembaiStore?.physicalAddress && beembaiStore?.stateName
+        beembaiStore?.physicalAddress && beembaiStore?.stateName,
       );
 
       if (!hasNgWarehouse) {
         throw new Error(
-          "Cannot dispatch domestic order: Nigerian Store Address is not configured. Please configure your address in Beembai Store Management before dispatching."
+          "Cannot dispatch domestic order: Nigerian Store Address is not configured. Please configure your address in Beembai Store Management before dispatching.",
         );
       }
 
@@ -679,11 +939,13 @@ export const createShipmentForOrder = action({
 
       if (isBeembaiStore) {
         const beembaiItems = order.items.filter(
-          (i: any) => !i.storeId || i.storeId === args.storeId
+          (i: any) => !i.storeId || i.storeId === args.storeId,
         );
         orderItems = beembaiItems.length > 0 ? beembaiItems : order.items;
       } else {
-        const vendorItems = order.items.filter((i: any) => i.storeId === args.storeId);
+        const vendorItems = order.items.filter(
+          (i: any) => i.storeId === args.storeId,
+        );
         orderItems = vendorItems.length > 0 ? vendorItems : order.items;
       }
     }
@@ -746,9 +1008,10 @@ export const createShipmentForOrder = action({
       .join(", ");
 
     const isPickup = order.shippingMethod === "pickup";
-    const receiverAddress = isPickup && order.address?.pickupStationAddress
-      ? `GIGL Station Pickup: ${order.address.pickupStationName || "Service Centre"} - ${order.address.pickupStationAddress}`
-      : fullReceiverAddress;
+    const receiverAddress =
+      isPickup && order.address?.pickupStationAddress
+        ? `GIGL Station Pickup: ${order.address.pickupStationName || "Service Centre"} - ${order.address.pickupStationAddress}`
+        : fullReceiverAddress;
 
     const payload = {
       SenderDetails: {
@@ -781,7 +1044,7 @@ export const createShipmentForOrder = action({
       ShipmentItems: shipmentItems,
     };
 
-    const response = await giglFetch("/capture/preshipment", {
+    const response = await giglFetch(ctx, "/capture/preshipment", {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -816,13 +1079,14 @@ export const trackShipment = action({
   args: {
     waybillNumber: v.string(),
   },
-  handler: async (_ctx, args) => {
+  handler: async (ctx, args) => {
     if (!args.waybillNumber) {
       throw new Error("Waybill number is required");
     }
 
     const cleanWaybill = encodeURIComponent(args.waybillNumber.trim());
     const response = await giglFetch(
+      ctx,
       `/track/mobileShipment?Waybill=${cleanWaybill}`,
     );
 
@@ -900,7 +1164,9 @@ export const attachOrderWaybillInternal = internalMutation({
     const isSingleStore =
       order.storeId !== undefined ||
       order.checkoutId !== undefined ||
-      !order.items.some((i) => i.storeId && args.storeId && i.storeId !== args.storeId);
+      !order.items.some(
+        (i) => i.storeId && args.storeId && i.storeId !== args.storeId,
+      );
 
     if (isSingleStore) {
       await ctx.db.patch(args.orderId, {

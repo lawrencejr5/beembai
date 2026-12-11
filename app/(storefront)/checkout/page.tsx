@@ -178,6 +178,8 @@ export default function CheckoutPage() {
     null,
   );
   const [loadingCentres, setLoadingCentres] = useState(false);
+  const [centresError, setCentresError] = useState<string | null>(null);
+  const [centresRetryCount, setCentresRetryCount] = useState(0);
   const chosenStation = serviceCentres.find(
     (c) => c.serviceCentreId === selectedStationId,
   );
@@ -229,32 +231,71 @@ export default function CheckoutPage() {
       ? guestAddress.city
       : activeAddress?.city;
 
-  // Fetch GIGL physical service centres whenever the destination state changes
+  // Fetch GIGL physical service centres whenever the destination state/city changes
   useEffect(() => {
     const stateToFetch = destinationState || destinationCity;
-    if (!stateToFetch) return;
-
     let active = true;
-    setLoadingCentres(true);
 
-    getServiceCentres({ stateOrCity: stateToFetch })
-      .then((centres) => {
-        if (active && centres) {
-          setServiceCentres(centres);
-          if (centres.length > 0) {
-            setSelectedStationId(centres[0].serviceCentreId);
-          }
-        }
+    const timer = setTimeout(() => {
+      if (!active) return;
+      if (!stateToFetch) {
+        setServiceCentres([]);
+        setSelectedStationId(null);
+        setCentresError(null);
+        setLoadingCentres(false);
+        return;
+      }
+
+      setLoadingCentres(true);
+      setCentresError(null);
+
+      getServiceCentres({
+        stateOrCity: stateToFetch,
+        city: destinationCity || undefined,
       })
-      .catch((err) => console.error("Error fetching service centres:", err))
-      .finally(() => {
-        if (active) setLoadingCentres(false);
-      });
+        .then((res) => {
+          if (!active) return;
+          const legacyOrStructured = res as
+            | typeof serviceCentres
+            | {
+                success?: boolean;
+                centres?: typeof serviceCentres;
+                error?: string | null;
+              };
+          const list = Array.isArray(legacyOrStructured)
+            ? legacyOrStructured
+            : (legacyOrStructured?.centres ?? []);
+          const errMsg = Array.isArray(legacyOrStructured)
+            ? null
+            : legacyOrStructured?.success === false
+              ? legacyOrStructured.error || "Unable to load pickup stations."
+              : null;
+
+          setServiceCentres(list);
+          setSelectedStationId(null);
+          setCentresError(errMsg);
+        })
+        .catch((err) => {
+          console.error("Error fetching service centres:", err);
+          if (!active) return;
+          setServiceCentres([]);
+          setSelectedStationId(null);
+          setCentresError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load pickup stations.",
+          );
+        })
+        .finally(() => {
+          if (active) setLoadingCentres(false);
+        });
+    }, stateToFetch ? 250 : 0);
 
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [destinationState, destinationCity, getServiceCentres]);
+  }, [destinationState, destinationCity, getServiceCentres, centresRetryCount]);
 
   // Split cart: local items vs imported (buy-from-abroad) items
   const findDbProduct = (item: any) =>
@@ -733,7 +774,8 @@ export default function CheckoutPage() {
         !guestAddress.streetAddress ||
         !guestAddress.city ||
         !guestAddress.stateName)) ||
-    (!isGuest && !useManualAddress && !activeAddress);
+    (!isGuest && !useManualAddress && !activeAddress) ||
+    (!foreignOnly && shippingMethod === "pickup" && !chosenStation);
   return (
     <main className={styles.checkoutPage}>
       {/* Header Row */}
@@ -1389,9 +1431,10 @@ export default function CheckoutPage() {
                             <select
                               className={styles.selectField}
                               value={selectedStationId ?? ""}
-                              onChange={(e) =>
-                                setSelectedStationId(Number(e.target.value))
-                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSelectedStationId(val ? Number(val) : null);
+                              }}
                               disabled={isProcessing}
                               style={{
                                 width: "100%",
@@ -1400,6 +1443,9 @@ export default function CheckoutPage() {
                                 fontSize: "0.85rem",
                               }}
                             >
+                              <option value="">
+                                -- Select pickup station --
+                              </option>
                               {serviceCentres.map((centre) => (
                                 <option
                                   key={centre.serviceCentreId}
@@ -1450,6 +1496,73 @@ export default function CheckoutPage() {
                           >
                             Finding nearest GIG Logistics stations in{" "}
                             {destinationState || "your state"}...
+                          </div>
+                        ) : centresError ? (
+                          <div
+                            style={{
+                              fontSize: "0.82rem",
+                              color: "#9a3412",
+                              background: "rgba(234, 88, 12, 0.08)",
+                              border: "1px solid rgba(234, 88, 12, 0.25)",
+                              borderRadius: "8px",
+                              padding: "0.65rem 0.85rem",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "0.45rem",
+                            }}
+                          >
+                            <div>
+                              <strong>
+                                Could not load GIGL pickup stations right now.
+                              </strong>{" "}
+                              <span style={{ opacity: 0.9 }}>
+                                ({centresError})
+                              </span>
+                            </div>
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: "0.75rem",
+                                flexWrap: "wrap",
+                              }}
+                            >
+                              <span style={{ opacity: 0.85 }}>
+                                You can retry or select Standard Home Delivery
+                                below.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCentresRetryCount((c) => c + 1)
+                                }
+                                style={{
+                                  padding: "0.3rem 0.75rem",
+                                  borderRadius: "6px",
+                                  border: "1px solid rgba(154, 52, 18, 0.35)",
+                                  background: "#fff",
+                                  color: "#9a3412",
+                                  fontSize: "0.78rem",
+                                  fontWeight: 700,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          </div>
+                        ) : destinationState || destinationCity ? (
+                          <div
+                            style={{
+                              fontSize: "0.82rem",
+                              color: "var(--color-olive-gray)",
+                              padding: "0.5rem 0",
+                            }}
+                          >
+                            No GIGL pickup stations found for{" "}
+                            {destinationState || destinationCity}. Please select
+                            Standard Home Delivery instead.
                           </div>
                         ) : (
                           <div
