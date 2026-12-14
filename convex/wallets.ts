@@ -297,6 +297,12 @@ export const releaseOrderFundsInternal = internalMutation({
     await ctx.db.patch(args.orderId, {
       isFundsReleased: true,
     });
+
+    await ctx.scheduler.runAfter(0, internal.emails.sendEscrowReleasedEmail, {
+      storeId: args.storeId,
+      orderId: args.orderId,
+      amount: args.amount,
+    });
   },
 });
 
@@ -360,11 +366,20 @@ export const completeWithdrawalInternal = internalMutation({
     paystackReference: v.string(),
   },
   handler: async (ctx, args) => {
+    const existingTx = await ctx.db.get(args.transactionId);
     await ctx.db.patch(args.transactionId, {
       status: "completed",
       paystackTransferCode: args.paystackTransferCode,
       paystackReference: args.paystackReference,
     });
+
+    if (existingTx && existingTx.status !== "completed") {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.emails.sendWithdrawalCompletedEmail,
+        { transactionId: args.transactionId },
+      );
+    }
   },
 });
 
@@ -398,6 +413,13 @@ export const revertWithdrawalInternal = internalMutation({
     await ctx.db.patch(args.transactionId, {
       status: "failed",
       description: `Withdrawal failed: ${args.reason}`,
+    });
+
+    await ctx.scheduler.runAfter(0, internal.emails.sendWithdrawalFailedEmails, {
+      storeId: args.storeId,
+      transactionId: args.transactionId,
+      amount: args.amount,
+      reason: args.reason,
     });
   },
 });

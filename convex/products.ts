@@ -138,6 +138,10 @@ export const createProduct = mutation({
       status: "pending", // Always pending upon creation
     });
 
+    await ctx.scheduler.runAfter(0, internal.emails.sendProductSubmittedEmail, {
+      productId,
+    });
+
     return productId;
   },
 });

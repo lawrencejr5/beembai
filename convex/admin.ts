@@ -177,6 +177,7 @@ export const approveStore = mutation({
   args: { storeId: v.id("stores") },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
+    const existingStore = await ctx.db.get(args.storeId);
     await ctx.db.patch(args.storeId, {
       status: "approved",
       verified: true,
@@ -197,6 +198,13 @@ export const approveStore = mutation({
         bankCode: store.bankCode,
       });
     }
+
+    if (existingStore && existingStore.status !== "approved") {
+      await ctx.scheduler.runAfter(0, internal.emails.sendStoreDecisionEmail, {
+        storeId: args.storeId,
+        decision: "approved",
+      });
+    }
   },
 });
 
@@ -204,11 +212,20 @@ export const rejectStore = mutation({
   args: { storeId: v.id("stores"), reason: v.string() },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
+    const existingStore = await ctx.db.get(args.storeId);
     await ctx.db.patch(args.storeId, {
       status: "rejected",
       verified: false,
       rejectionReason: args.reason,
     });
+
+    if (existingStore && existingStore.status !== "rejected") {
+      await ctx.scheduler.runAfter(0, internal.emails.sendStoreDecisionEmail, {
+        storeId: args.storeId,
+        decision: "rejected",
+        reason: args.reason,
+      });
+    }
   },
 });
 
@@ -223,10 +240,27 @@ export const adminSetStoreVerification = mutation({
   },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
+    const existingStore = await ctx.db.get(args.storeId);
     await ctx.db.patch(args.storeId, {
       verificationStatus: args.verificationStatus,
       verified: args.verificationStatus === "verified",
     });
+
+    if (
+      existingStore &&
+      existingStore.verificationStatus !== args.verificationStatus &&
+      (args.verificationStatus === "verified" ||
+        args.verificationStatus === "unverified")
+    ) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.emails.sendStoreVerificationDecisionEmail,
+        {
+          storeId: args.storeId,
+          verificationStatus: args.verificationStatus,
+        },
+      );
+    }
   },
 });
 
@@ -299,9 +333,17 @@ export const approveProduct = mutation({
   args: { productId: v.id("products") },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
+    const existingProduct = await ctx.db.get(args.productId);
     await ctx.db.patch(args.productId, {
       status: "approved",
     });
+
+    if (existingProduct && existingProduct.status !== "approved") {
+      await ctx.scheduler.runAfter(0, internal.emails.sendProductDecisionEmail, {
+        productId: args.productId,
+        decision: "approved",
+      });
+    }
   },
 });
 
@@ -309,10 +351,19 @@ export const rejectProduct = mutation({
   args: { productId: v.id("products"), reason: v.string() },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
+    const existingProduct = await ctx.db.get(args.productId);
     await ctx.db.patch(args.productId, {
       status: "rejected",
       rejectionReason: args.reason,
     });
+
+    if (existingProduct && existingProduct.status !== "rejected") {
+      await ctx.scheduler.runAfter(0, internal.emails.sendProductDecisionEmail, {
+        productId: args.productId,
+        decision: "rejected",
+        reason: args.reason,
+      });
+    }
   },
 });
 
@@ -592,6 +643,9 @@ export const adminUpdateOrderStatus = mutation({
       cancelled: "Order has been cancelled by admin.",
     };
 
+    const previousStatus = order.status;
+    const statusMsg = args.message ?? defaultMessages[args.status];
+
     await ctx.db.patch(args.orderId, {
       status: args.status,
       statusHistory: [
@@ -599,7 +653,7 @@ export const adminUpdateOrderStatus = mutation({
         {
           status: args.status,
           timestamp: Date.now(),
-          message: args.message ?? defaultMessages[args.status],
+          message: statusMsg,
         },
       ],
     });
@@ -612,6 +666,20 @@ export const adminUpdateOrderStatus = mutation({
         orderId: args.orderId,
         amount: releaseAmount,
       });
+    }
+
+    if (previousStatus !== args.status) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.emails.sendOrderStatusUpdateEmails,
+        {
+          orderId: args.orderId,
+          status: args.status,
+          message: statusMsg,
+          storeId: order.storeId,
+          updatedBy: "admin",
+        },
+      );
     }
   },
 });
@@ -668,6 +736,14 @@ export const setUserBanned = mutation({
   args: { userId: v.id("users"), isBanned: v.boolean() },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
+    const existingUser = await ctx.db.get(args.userId);
     await ctx.db.patch(args.userId, { isBanned: args.isBanned });
+
+    if (existingUser && Boolean(existingUser.isBanned) !== args.isBanned) {
+      await ctx.scheduler.runAfter(0, internal.emails.sendAccountStatusEmail, {
+        userId: args.userId,
+        isBanned: args.isBanned,
+      });
+    }
   },
 });

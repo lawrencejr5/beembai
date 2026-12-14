@@ -15,7 +15,9 @@ export default defineSchema({
     phoneVerificationTime: v.optional(v.number()),
     isAdmin: v.optional(v.boolean()),
     isBanned: v.optional(v.boolean()),
-  }).index("email", ["email"]),
+  })
+    .index("email", ["email"])
+    .index("by_isAdmin", ["isAdmin"]),
 
   cart: defineTable({
     userId: v.id("users"),
@@ -320,5 +322,21 @@ export default defineSchema({
     .index("by_storeId", ["storeId"])
     .index("by_orderId", ["orderId"])
     .index("by_storeId_and_type", ["storeId", "type"]),
+
+  emailLogs: defineTable({
+    to: v.array(v.string()),
+    from: v.string(),
+    alias: v.string(),
+    eventType: v.string(),
+    subject: v.string(),
+    status: v.union(v.literal("sent"), v.literal("failed"), v.literal("skipped")),
+    resendId: v.optional(v.string()),
+    error: v.optional(v.string()),
+    referenceId: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_eventType", ["eventType"])
+    .index("by_status", ["status"])
+    .index("by_createdAt", ["createdAt"]),
 });
 

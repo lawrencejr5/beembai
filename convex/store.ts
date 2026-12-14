@@ -2,6 +2,8 @@ import { query, mutation, action, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { api, internal } from "./_generated/api";
+import { getFromAddress, getReplyToAddress } from "./emailConfig";
+import { otpVerificationEmail } from "./emailTemplates";
 
 // Get user's store
 export const getStoreByOwner = query({
@@ -201,6 +203,10 @@ export const createStore = mutation({
       accountNumber: args.accountNumber,
       routingNumber: args.routingNumber,
       faceVerificationImage: args.faceVerificationImage,
+    });
+
+    await ctx.scheduler.runAfter(0, internal.emails.sendStoreApplicationEmails, {
+      storeId,
     });
 
     return storeId;
@@ -516,6 +522,7 @@ export const sendEmailOTP = action({
     }
 
     try {
+      const tpl = otpVerificationEmail({ code: token, purpose: "store" });
       const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -523,10 +530,12 @@ export const sendEmailOTP = action({
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: "Beembai <auth@resend.lawjun.ng>",
+          from: getFromAddress("auth"),
+          reply_to: getReplyToAddress(),
           to: [args.email],
-          subject: "Verify your email for your Beembai Store",
-          text: `Your verification code is ${token}`,
+          subject: tpl.subject,
+          html: tpl.html,
+          text: tpl.text,
         }),
       });
 
@@ -568,6 +577,12 @@ export const submitStoreVerification = mutation({
       taxId: args.taxId,
       proofOfAddressFile: args.proofOfAddressFile,
     });
+
+    await ctx.scheduler.runAfter(
+      0,
+      internal.emails.sendStoreVerificationSubmittedEmail,
+      { storeId: args.storeId },
+    );
 
     return args.storeId;
   },

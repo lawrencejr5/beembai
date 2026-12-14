@@ -315,7 +315,14 @@ export const markCheckoutPaidInternal = internalMutation({
         ? args.paystackReference.slice(-12).toUpperCase()
         : args.paystackReference.toUpperCase();
 
+    let newlyPaidCount = 0;
+
     for (const order of orders) {
+      if (order.paymentStatus === "paid") {
+        continue;
+      }
+
+      newlyPaidCount++;
       await ctx.db.patch(order._id, {
         paymentStatus: "paid",
         paystackReference: args.paystackReference,
@@ -341,6 +348,13 @@ export const markCheckoutPaidInternal = internalMutation({
         });
       }
     }
+
+    if (newlyPaidCount > 0) {
+      await ctx.scheduler.runAfter(0, (internal as any).emails.sendCheckoutPaidEmails, {
+        checkoutId: args.checkoutId,
+        paystackReference: args.paystackReference,
+      });
+    }
   },
 });
 
@@ -356,7 +370,13 @@ export const markCheckoutFailedInternal = internalMutation({
       .collect();
 
     const now = Date.now();
+    let newlyFailedCount = 0;
+
     for (const order of orders) {
+      if (order.paymentStatus === "failed") {
+        continue;
+      }
+      newlyFailedCount++;
       await ctx.db.patch(order._id, {
         paymentStatus: "failed",
         statusHistory: [
@@ -367,6 +387,12 @@ export const markCheckoutFailedInternal = internalMutation({
             message: "Payment charge attempt failed. Please check card details or update billing profile.",
           },
         ],
+      });
+    }
+
+    if (newlyFailedCount > 0) {
+      await ctx.scheduler.runAfter(0, (internal as any).emails.sendPaymentFailedEmail, {
+        checkoutId: args.checkoutId,
       });
     }
   },
@@ -390,6 +416,10 @@ export const markOrderPaidInternal = internalMutation({
         checkoutId: order.checkoutId,
         paystackReference: args.paystackReference,
       });
+      return;
+    }
+
+    if (order.paymentStatus === "paid") {
       return;
     }
 
@@ -422,6 +452,11 @@ export const markOrderPaidInternal = internalMutation({
         amount: creditAmount,
       });
     }
+
+    await ctx.scheduler.runAfter(0, (internal as any).emails.sendOrderPaidEmails, {
+      orderId: args.orderId,
+      paystackReference: args.paystackReference,
+    });
   },
 });
 
@@ -443,6 +478,10 @@ export const markOrderFailedInternal = internalMutation({
       return;
     }
 
+    if (order.paymentStatus === "failed") {
+      return;
+    }
+
     await ctx.db.patch(args.orderId, {
       paymentStatus: "failed",
       statusHistory: [
@@ -453,6 +492,10 @@ export const markOrderFailedInternal = internalMutation({
           message: "Payment charge attempt failed. Please check card details or update billing profile.",
         },
       ],
+    });
+
+    await ctx.scheduler.runAfter(0, (internal as any).emails.sendPaymentFailedEmail, {
+      orderId: args.orderId,
     });
   },
 });
@@ -584,6 +627,7 @@ export const updateOrderShippingStatus = mutation({
 
     // 1. Direct store order: single-document update without array collisions
     if (order.storeId === args.storeId) {
+      const previousStatus = order.status;
       await ctx.db.patch(args.orderId, {
         status: args.status,
         statusHistory: [
@@ -605,6 +649,16 @@ export const updateOrderShippingStatus = mutation({
         });
       }
 
+      if (previousStatus !== args.status) {
+        await ctx.scheduler.runAfter(0, (internal as any).emails.sendOrderStatusUpdateEmails, {
+          orderId: args.orderId,
+          status: args.status,
+          message: statusMsg,
+          storeId: args.storeId,
+          updatedBy: "seller",
+        });
+      }
+
       return { success: true };
     }
 
@@ -614,6 +668,7 @@ export const updateOrderShippingStatus = mutation({
       throw new Error("Unauthorized: Order does not contain items from this store");
     }
 
+    const previousView = getShipmentView(order, args.storeId);
     const patch = applyShipmentUpdate(order, args.storeId, {
       status: args.status,
       message: statusMsg,
@@ -628,6 +683,16 @@ export const updateOrderShippingStatus = mutation({
         storeId: args.storeId,
         orderId: args.orderId,
         amount: storeItemSum,
+      });
+    }
+
+    if (previousView.status !== args.status) {
+      await ctx.scheduler.runAfter(0, (internal as any).emails.sendOrderStatusUpdateEmails, {
+        orderId: args.orderId,
+        status: args.status,
+        message: statusMsg,
+        storeId: args.storeId,
+        updatedBy: "seller",
       });
     }
 

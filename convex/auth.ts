@@ -3,6 +3,8 @@ import { convexAuth } from "@convex-dev/auth/server";
 import Google from "@auth/core/providers/google";
 import Resend from "@auth/core/providers/resend";
 import { Resend as ResendAPI } from "resend";
+import { getFromAddress, getReplyToAddress } from "./emailConfig";
+import { otpVerificationEmail } from "./emailTemplates";
 
 export const { auth, signIn, signOut, store } = convexAuth({
   providers: [
@@ -40,11 +42,14 @@ export const { auth, signIn, signOut, store } = convexAuth({
         },
         async sendVerificationRequest({ identifier: email, provider, token }) {
           const resend = new ResendAPI(provider.apiKey);
+          const tpl = otpVerificationEmail({ code: token, purpose: "account" });
           const { error } = await resend.emails.send({
-            from: "Beembai <auth@resend.lawjun.ng>",
+            from: getFromAddress("auth"),
+            replyTo: getReplyToAddress(),
             to: [email],
-            subject: `Verify your email for beembai`,
-            text: `Your verification code is ${token}`,
+            subject: tpl.subject,
+            html: tpl.html,
+            text: tpl.text,
           });
           if (error) {
             throw new Error(

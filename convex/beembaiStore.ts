@@ -355,6 +355,7 @@ export const updateBeembaiOrderStatus = mutation({
     const statusMsg = args.message ?? defaultMessages[args.status];
 
     if (isSingleStore) {
+      const previousStatus = order.status;
       await ctx.db.patch(args.orderId, {
         status: args.status,
         statusHistory: [
@@ -366,15 +367,43 @@ export const updateBeembaiOrderStatus = mutation({
           },
         ],
       });
+      if (previousStatus !== args.status) {
+        await ctx.scheduler.runAfter(
+          0,
+          internal.emails.sendOrderStatusUpdateEmails,
+          {
+            orderId: args.orderId,
+            status: args.status,
+            message: statusMsg,
+            storeId: beembaiStoreId,
+            updatedBy: "admin",
+          },
+        );
+      }
       return { success: true };
     }
 
+    const previousView = getShipmentView(order, beembaiStoreId);
     const patch = applyShipmentUpdate(order, beembaiStoreId, {
       status: args.status,
       message: statusMsg,
       storeLabel: store?.name ?? "Beembai",
     });
     await ctx.db.patch(args.orderId, patch);
+
+    if (previousView.status !== args.status) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.emails.sendOrderStatusUpdateEmails,
+        {
+          orderId: args.orderId,
+          status: args.status,
+          message: statusMsg,
+          storeId: beembaiStoreId,
+          updatedBy: "admin",
+        },
+      );
+    }
     return { success: true };
   },
 });

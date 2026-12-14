@@ -1169,6 +1169,8 @@ export const attachOrderWaybillInternal = internalMutation({
       );
 
     if (isSingleStore) {
+      const wasAlreadyDispatched =
+        order.waybillNumber === args.waybillNumber && order.status === "shipped";
       await ctx.db.patch(args.orderId, {
         waybillNumber: args.waybillNumber,
         giglStatus: "shipped",
@@ -1187,10 +1189,25 @@ export const attachOrderWaybillInternal = internalMutation({
           },
         ],
       });
+      if (!wasAlreadyDispatched) {
+        await ctx.scheduler.runAfter(
+          0,
+          internal.emails.sendWaybillDispatchedEmail,
+          {
+            orderId: args.orderId,
+            waybillNumber: args.waybillNumber,
+            storeId: args.storeId,
+          },
+        );
+      }
       return;
     }
 
     // 2. Legacy fallback for multi-store single-document orders
+    const previousView = getShipmentView(order, args.storeId);
+    const wasAlreadyDispatched =
+      previousView.waybillNumber === args.waybillNumber &&
+      previousView.status === "shipped";
     const store = args.storeId ? await ctx.db.get(args.storeId) : null;
 
     const patch = applyShipmentUpdate(order, args.storeId, {
@@ -1211,5 +1228,17 @@ export const attachOrderWaybillInternal = internalMutation({
         createdAt: now,
       },
     });
+
+    if (!wasAlreadyDispatched) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.emails.sendWaybillDispatchedEmail,
+        {
+          orderId: args.orderId,
+          waybillNumber: args.waybillNumber,
+          storeId: args.storeId,
+        },
+      );
+    }
   },
 });

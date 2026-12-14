@@ -1,6 +1,7 @@
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { internal } from "./_generated/api";
 
 export const getProductReviews = query({
   args: { productId: v.id("products") },
@@ -140,6 +141,14 @@ export const addOrUpdateReview = mutation({
         userId,
         productId: args.productId,
         storeId,
+        rating: args.rating,
+        comment: args.comment,
+      });
+
+      await ctx.scheduler.runAfter(0, internal.emails.sendNewReviewEmail, {
+        productId: args.productId,
+        storeId,
+        reviewerUserId: userId,
         rating: args.rating,
         comment: args.comment,
       });
