@@ -11,7 +11,8 @@ async function requireAdmin(ctx: QueryCtx | MutationCtx) {
   const userId = await getAuthUserId(ctx);
   if (!userId) throw new Error("Unauthorized: not authenticated");
   const user = await ctx.db.get(userId);
-  if (!user?.isAdmin) throw new Error("Forbidden: admin access required");
+  if (!user || user.isBanned) throw new Error("Forbidden: account unavailable");
+  if (!user.isAdmin) throw new Error("Forbidden: admin access required");
   return userId;
 }
 
@@ -729,6 +730,16 @@ export const setUserAdminRole = mutation({
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
     await ctx.db.patch(args.userId, { isAdmin: args.isAdmin });
+  },
+});
+
+export const setUserBeembaiManagerRole = mutation({
+  args: { userId: v.id("users"), isBeembaiManager: v.boolean() },
+  handler: async (ctx, args) => {
+    await requireAdmin(ctx);
+    await ctx.db.patch(args.userId, {
+      isBeembaiManager: args.isBeembaiManager,
+    });
   },
 });
 

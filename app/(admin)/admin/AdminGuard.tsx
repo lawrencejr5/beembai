@@ -9,6 +9,8 @@ export default function AdminGuard({ children }: { children: React.ReactNode }) 
   const viewer = useQuery(api.users.viewer);
   const router = useRouter();
 
+  const isAllowedAdmin = Boolean(viewer && viewer.isAdmin && !viewer.isBanned);
+
   useEffect(() => {
     // viewer === null means not authenticated
     if (viewer === null) {
@@ -16,10 +18,14 @@ export default function AdminGuard({ children }: { children: React.ReactNode }) 
       return;
     }
     // viewer loaded but not admin
-    if (viewer !== undefined && !viewer.isAdmin) {
-      router.replace("/");
+    if (viewer !== undefined && !isAllowedAdmin) {
+      if (viewer.isBeembaiManager && !viewer.isBanned) {
+        router.replace("/official-store");
+      } else {
+        router.replace("/");
+      }
     }
-  }, [viewer, router]);
+  }, [viewer, isAllowedAdmin, router]);
 
   // Still loading
   if (viewer === undefined) {
@@ -48,7 +54,7 @@ export default function AdminGuard({ children }: { children: React.ReactNode }) 
     );
   }
 
-  if (!viewer?.isAdmin) return null;
+  if (!isAllowedAdmin) return null;
 
   return <>{children}</>;
 }

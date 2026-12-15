@@ -8,12 +8,24 @@ import { applyShipmentUpdate, getShipmentView } from "./shipments";
 
 const BEEMBAI_STORE_SLUG = "beembai-official";
 
-// ── Admin guard helper ─────────────────────────────────────
+// ── Admin & Store Manager Guard Helpers ───────────────────
 async function requireAdmin(ctx: QueryCtx | MutationCtx) {
   const userId = await getAuthUserId(ctx);
   if (!userId) throw new Error("Unauthorized: not authenticated");
   const user = await ctx.db.get(userId);
-  if (!user?.isAdmin) throw new Error("Forbidden: admin access required");
+  if (!user || user.isBanned) throw new Error("Forbidden: account unavailable");
+  if (!user.isAdmin) throw new Error("Forbidden: admin access required");
+  return userId;
+}
+
+async function requireBeembaiStoreAccess(ctx: QueryCtx | MutationCtx) {
+  const userId = await getAuthUserId(ctx);
+  if (!userId) throw new Error("Unauthorized: not authenticated");
+  const user = await ctx.db.get(userId);
+  if (!user || user.isBanned) throw new Error("Forbidden: account unavailable");
+  if (!user.isAdmin && !user.isBeembaiManager) {
+    throw new Error("Forbidden: Beembai store manager access required");
+  }
   return userId;
 }
 
@@ -58,11 +70,11 @@ export const getOrCreateBeembaiStoreInternal = internalMutation({
   },
 });
 
-// ── Public: Ensure store exists (called from admin layout on mount) ──
+// ── Public: Ensure store exists (called from admin / official-store layout on mount) ──
 export const ensureBeembaiStore = mutation({
   args: {},
   handler: async (ctx): Promise<string> => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
     const id: string = await ctx.runMutation(
       internal.beembaiStore.getOrCreateBeembaiStoreInternal,
       {}
@@ -75,7 +87,7 @@ export const ensureBeembaiStore = mutation({
 export const getBeembaiStore = query({
   args: {},
   handler: async (ctx) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
     return await ctx.db
       .query("stores")
       .withIndex("by_slug", (q) => q.eq("slug", BEEMBAI_STORE_SLUG))
@@ -119,7 +131,7 @@ export const updateBeembaiStore = mutation({
     usWarehouseContactName: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
     const store = await ctx.db
       .query("stores")
       .withIndex("by_slug", (q) => q.eq("slug", BEEMBAI_STORE_SLUG))
@@ -160,7 +172,7 @@ export const getBeembaiStoreOrders = query({
     ),
   },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
 
     const store = await ctx.db
       .query("stores")
@@ -248,7 +260,7 @@ export const getBeembaiStoreOrders = query({
 export const getBeembaiOrderById = query({
   args: { orderId: v.id("orders") },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
     const order = await ctx.db.get(args.orderId);
     if (!order) return null;
 
@@ -326,7 +338,7 @@ export const updateBeembaiOrderStatus = mutation({
     message: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
     const order = await ctx.db.get(args.orderId);
     if (!order) throw new Error("Order not found");
 
@@ -414,7 +426,7 @@ export const getBeembaiStoreProducts = query({
     paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
 
     const store = await ctx.db
       .query("stores")
@@ -469,7 +481,7 @@ export const adminCreateProduct = mutation({
     youtubeLink: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
 
     const store = await ctx.db
       .query("stores")
@@ -548,7 +560,7 @@ export const adminUpdateProduct = mutation({
     youtubeLink: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
 
     const product = await ctx.db.get(args.productId);
     if (!product) throw new Error("Product not found");
@@ -601,7 +613,7 @@ export const adminUpdateProduct = mutation({
 export const adminDeleteProduct = mutation({
   args: { productId: v.id("products") },
   handler: async (ctx, args) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
 
     const product = await ctx.db.get(args.productId);
     if (!product) throw new Error("Product not found");
@@ -657,11 +669,11 @@ export const runUnassignForeignProducts = mutation({
   },
 });
 
-// ── Query: Analytics for Beembai store (admin only) ──
+// ── Query: Analytics for Beembai store (admin & store manager) ──
 export const getBeembaiStoreAnalytics = query({
   args: {},
   handler: async (ctx) => {
-    await requireAdmin(ctx);
+    await requireBeembaiStoreAccess(ctx);
 
     const store = await ctx.db
       .query("stores")
@@ -672,6 +684,7 @@ export const getBeembaiStoreAnalytics = query({
         totalRevenue: 0,
         activeProductsCount: 0,
         activeOrdersCount: 0,
+        newBeembaiOrdersCount: 0,
         totalOrdersCount: 0,
       };
     }
@@ -705,10 +718,15 @@ export const getBeembaiStoreAnalytics = query({
       (o) => o.status === "placed" || o.status === "processing"
     ).length;
 
+    const newBeembaiOrdersCount = beembaiOrders.filter(
+      (o) => o.status === "placed"
+    ).length;
+
     return {
       totalRevenue,
       activeProductsCount: localProducts.length,
       activeOrdersCount,
+      newBeembaiOrdersCount,
       totalOrdersCount: beembaiOrders.length,
     };
   },

@@ -15,11 +15,13 @@ const UserRow = React.memo(({
   user,
   actionLoading,
   handleToggleAdmin,
+  handleToggleBeembaiManager,
   handleToggleBan,
 }: {
   user: any;
   actionLoading: string | null;
   handleToggleAdmin: (userId: Id<"users">, current: boolean) => void;
+  handleToggleBeembaiManager: (userId: Id<"users">, current: boolean) => void;
   handleToggleBan: (userId: Id<"users">, current: boolean) => void;
 }) => {
   const getInitials = (name?: string | null) => {
@@ -65,6 +67,7 @@ const UserRow = React.memo(({
       <td>
         <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
           {user.isAdmin && <span className={`${styles.badge} ${styles.admin}`} style={{ fontSize: 10 }}>Admin</span>}
+          {user.isBeembaiManager && <span className={`${styles.badge} ${styles.approved}`} style={{ fontSize: 10 }}>Store Manager</span>}
           {user.isBanned && <span className={`${styles.badge} ${styles.rejected}`} style={{ fontSize: 10 }}>Banned</span>}
         </div>
       </td>
@@ -76,6 +79,20 @@ const UserRow = React.memo(({
             onChange={() => handleToggleAdmin(user._id, !!user.isAdmin)}
             disabled={actionLoading === `admin-${user._id}`}
             id={`admin-toggle-${user._id}`}
+          />
+          <span className={styles.toggleSlider} />
+        </label>
+      </td>
+      <td>
+        <label className={styles.toggle}>
+          <input
+            type="checkbox"
+            checked={!!user.isBeembaiManager}
+            onChange={() =>
+              handleToggleBeembaiManager(user._id, !!user.isBeembaiManager)
+            }
+            disabled={actionLoading === `manager-${user._id}`}
+            id={`manager-toggle-${user._id}`}
           />
           <span className={styles.toggleSlider} />
         </label>
@@ -129,10 +146,15 @@ export default function AdminUsersPage() {
   }, [status, loadMore]);
 
   const setAdminRole = useMutation(api.admin.setUserAdminRole);
+  const setBeembaiManagerRole = useMutation(
+    api.admin.setUserBeembaiManagerRole,
+  );
   const setBanned = useMutation(api.admin.setUserBanned);
 
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<"all" | "admin" | "seller" | "banned">("all");
+  const [filter, setFilter] = useState<
+    "all" | "admin" | "manager" | "seller" | "banned"
+  >("all");
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
@@ -146,6 +168,7 @@ export default function AdminUsersPage() {
       const matchesFilter =
         filter === "all" ||
         (filter === "admin" && u.isAdmin) ||
+        (filter === "manager" && u.isBeembaiManager) ||
         (filter === "seller" && u.hasStore) ||
         (filter === "banned" && u.isBanned);
 
@@ -158,6 +181,15 @@ export default function AdminUsersPage() {
     await setAdminRole({ userId, isAdmin: !current });
     setActionLoading(null);
   }, [setAdminRole]);
+
+  const handleToggleBeembaiManager = useCallback(
+    async (userId: Id<"users">, current: boolean) => {
+      setActionLoading(`manager-${userId}`);
+      await setBeembaiManagerRole({ userId, isBeembaiManager: !current });
+      setActionLoading(null);
+    },
+    [setBeembaiManagerRole],
+  );
 
   const handleToggleBan = useCallback(async (userId: Id<"users">, current: boolean) => {
     setActionLoading(`ban-${userId}`);
@@ -201,14 +233,16 @@ export default function AdminUsersPage() {
               />
             </div>
             <div className={styles.tabBar}>
-              {(["all", "admin", "seller", "banned"] as const).map((f) => (
+              {(["all", "admin", "manager", "seller", "banned"] as const).map((f) => (
                 <button
                   key={f}
                   className={`${styles.tabBtn} ${filter === f ? styles.activeTab : ""}`}
                   onClick={() => setFilter(f)}
                   id={`user-filter-${f}`}
                 >
-                  {f.charAt(0).toUpperCase() + f.slice(1)}
+                  {f === "manager"
+                    ? "Store Manager"
+                    : f.charAt(0).toUpperCase() + f.slice(1)}
                 </button>
               ))}
             </div>
@@ -249,6 +283,7 @@ export default function AdminUsersPage() {
                   <th>Seller</th>
                   <th>Badges</th>
                   <th>Admin</th>
+                  <th>Store Manager</th>
                   <th>Banned</th>
                 </tr>
               </thead>
@@ -259,6 +294,7 @@ export default function AdminUsersPage() {
                     user={user}
                     actionLoading={actionLoading}
                     handleToggleAdmin={handleToggleAdmin}
+                    handleToggleBeembaiManager={handleToggleBeembaiManager}
                     handleToggleBan={handleToggleBan}
                   />
                 ))}

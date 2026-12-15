@@ -458,12 +458,17 @@ export const updateProductWeight = mutation({
     }
 
     const user = await ctx.db.get(userId);
-    const isAdmin = !!user?.isAdmin;
+    const isAdmin = Boolean(user?.isAdmin && !user?.isBanned);
+    const isBeembaiManager = Boolean(user?.isBeembaiManager && !user?.isBanned);
 
     if (!isAdmin) {
       if (product.storeId) {
         const store = await ctx.db.get(product.storeId);
-        if (!store || store.userId !== userId) {
+        const isOwner = Boolean(store && store.userId === userId);
+        const isOfficialStoreManager = Boolean(
+          isBeembaiManager && store?.slug === "beembai-official",
+        );
+        if (!isOwner && !isOfficialStoreManager) {
           throw new Error(
             "Unauthorized: you do not own the store for this product",
           );

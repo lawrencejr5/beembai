@@ -97,6 +97,7 @@ type CheckoutEmailData = {
   stores: Record<string, StoreInfo>;
   beembaiStoreEmail: string | null;
   adminEmails: string[];
+  beembaiManagerEmails: string[];
 } | null;
 
 type SingleOrderEmailData = {
@@ -118,6 +119,7 @@ type SingleOrderEmailData = {
   store: StoreInfo | null;
   beembaiStoreEmail: string | null;
   adminEmails: string[];
+  beembaiManagerEmails: string[];
 } | null;
 
 type StoreEmailData = {
@@ -202,6 +204,20 @@ async function resolveAdminEmails(ctx: QueryCtx): Promise<string[]> {
 
   return dedupeEmails(
     admins.filter((u) => !u.isBanned).map((u) => u.email),
+  );
+}
+
+async function resolveBeembaiManagerEmails(ctx: QueryCtx): Promise<string[]> {
+  const managers = await ctx.db
+    .query("users")
+    .withIndex("by_isBeembaiManager", (q) => q.eq("isBeembaiManager", true))
+    .collect();
+
+  // Exclude full admins (who already get admin alerts) and banned users
+  return dedupeEmails(
+    managers
+      .filter((u) => !u.isBanned && !u.isAdmin)
+      .map((u) => u.email),
   );
 }
 
@@ -610,16 +626,19 @@ export const getCheckoutEmailDataInternal = internalQuery({
       }),
     );
 
-    const [beembaiStoreEmail, adminEmails] = await Promise.all([
-      resolveBeembaiStoreEmail(ctx),
-      resolveAdminEmails(ctx),
-    ]);
+    const [beembaiStoreEmail, adminEmails, beembaiManagerEmails] =
+      await Promise.all([
+        resolveBeembaiStoreEmail(ctx),
+        resolveAdminEmails(ctx),
+        resolveBeembaiManagerEmails(ctx),
+      ]);
 
     return {
       orders: hydratedOrders,
       stores: storeMap,
       beembaiStoreEmail,
       adminEmails,
+      beembaiManagerEmails,
     };
   },
 });
@@ -639,10 +658,12 @@ export const getSingleOrderEmailDataInternal = internalQuery({
       ? await resolveStoreInfo(ctx, effectiveStoreId)
       : null;
 
-    const [beembaiStoreEmail, adminEmails] = await Promise.all([
-      resolveBeembaiStoreEmail(ctx),
-      resolveAdminEmails(ctx),
-    ]);
+    const [beembaiStoreEmail, adminEmails, beembaiManagerEmails] =
+      await Promise.all([
+        resolveBeembaiStoreEmail(ctx),
+        resolveAdminEmails(ctx),
+        resolveBeembaiManagerEmails(ctx),
+      ]);
 
     const relevantItems = effectiveStoreId
       ? order.items.filter((i) => i.storeId === effectiveStoreId || !order.storeId)
@@ -676,6 +697,7 @@ export const getSingleOrderEmailDataInternal = internalQuery({
       store,
       beembaiStoreEmail,
       adminEmails,
+      beembaiManagerEmails,
     };
   },
 });
@@ -870,15 +892,17 @@ export const sendCheckoutPaidEmails = internalAction({
       });
     }
 
-    // 2. One email per non-Beembai seller store
+    // 2. One email per non-Beembai seller store, and collect Beembai/Import orders for store managers
     let hasBeembaiOrImport = false;
     let beembaiOrderIdForAdmin: Id<"orders"> | null = null;
+    const beembaiManagerOrders: CheckoutOrderRecord[] = [];
 
     const adminStoreSummaries = data.orders.map((order) => {
       const store = order.storeId ? data.stores[String(order.storeId)] : null;
       const isBeembaiOfficial = !order.storeId || Boolean(store?.isBeembaiOfficial);
       if (isBeembaiOfficial || order.isImportOrder) {
         hasBeembaiOrImport = true;
+        beembaiManagerOrders.push(order);
         if (!beembaiOrderIdForAdmin) {
           beembaiOrderIdForAdmin = order.orderId;
         }
@@ -914,6 +938,35 @@ export const sendCheckoutPaidEmails = internalAction({
         itemCount: order.items.reduce((sum, i) => sum + i.quantity, 0),
       };
     });
+
+    // 2b. Notify non-admin Beembai Official Store Managers for Beembai/Import orders ONLY
+    if (
+      beembaiManagerOrders.length > 0 &&
+      data.beembaiManagerEmails.length > 0
+    ) {
+      for (const order of beembaiManagerOrders) {
+        const managerTpl = sellerNewOrderEmail({
+          storeName: order.isImportOrder
+            ? "Beembai Official (Foreign Import)"
+            : "Beembai Official",
+          orderId: String(order.orderId),
+          shortRef: shortOrderRef(String(order.orderId), args.checkoutId),
+          buyerName: order.buyerName,
+          destination: order.addressSummary,
+          shippingMethod: order.shippingMethod,
+          items: order.items,
+          subtotal: order.subtotal,
+          orderUrl: buildAppUrl(`/official-store/orders/${order.orderId}`),
+        });
+        jobs.push({
+          alias: "sellers",
+          to: data.beembaiManagerEmails,
+          ...managerTpl,
+          eventType: "checkout_paid_beembai_manager",
+          referenceId: String(order.orderId),
+        });
+      }
+    }
 
     // 3. Admin alert on ALL paid orders (flagging Beembai/Import orders)
     const adminActionUrl = beembaiOrderIdForAdmin
@@ -990,6 +1043,8 @@ export const sendOrderPaidEmails = internalAction({
     }
 
     const isBeembaiOfficial = !data.storeId || Boolean(data.store?.isBeembaiOfficial);
+    const hasBeembaiOrImport = isBeembaiOfficial || data.isImportOrder;
+
     if (!isBeembaiOfficial && data.store) {
       const sellerTpl = sellerNewOrderEmail({
         storeName: data.store.name,
@@ -1009,9 +1064,29 @@ export const sendOrderPaidEmails = internalAction({
         eventType: "order_paid_seller",
         referenceId: String(data.orderId),
       });
+    } else if (hasBeembaiOrImport && data.beembaiManagerEmails.length > 0) {
+      const managerTpl = sellerNewOrderEmail({
+        storeName: data.isImportOrder
+          ? "Beembai Official (Foreign Import)"
+          : "Beembai Official",
+        orderId: String(data.orderId),
+        shortRef,
+        buyerName: data.buyerName,
+        destination: data.addressSummary,
+        shippingMethod: data.shippingMethod,
+        items: data.items,
+        subtotal: data.subtotal,
+        orderUrl: buildAppUrl(`/official-store/orders/${data.orderId}`),
+      });
+      jobs.push({
+        alias: "sellers",
+        to: data.beembaiManagerEmails,
+        ...managerTpl,
+        eventType: "order_paid_beembai_manager",
+        referenceId: String(data.orderId),
+      });
     }
 
-    const hasBeembaiOrImport = isBeembaiOfficial || data.isImportOrder;
     const adminTpl = adminNewOrderEmail({
       checkoutRef: shortRef,
       paystackReference: args.paystackReference,

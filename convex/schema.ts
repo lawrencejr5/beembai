@@ -14,10 +14,12 @@ export default defineSchema({
     emailVerificationTime: v.optional(v.number()),
     phoneVerificationTime: v.optional(v.number()),
     isAdmin: v.optional(v.boolean()),
+    isBeembaiManager: v.optional(v.boolean()),
     isBanned: v.optional(v.boolean()),
   })
     .index("email", ["email"])
-    .index("by_isAdmin", ["isAdmin"]),
+    .index("by_isAdmin", ["isAdmin"])
+    .index("by_isBeembaiManager", ["isBeembaiManager"]),
 
   cart: defineTable({
     userId: v.id("users"),
