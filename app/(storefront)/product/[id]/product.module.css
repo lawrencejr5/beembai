@@ -111,10 +111,146 @@
 .mainProductImg {
   object-fit: cover;
   transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
-.imageGalleryContainer:hover .mainProductImg {
+.imageGalleryContainer:not(.imageGalleryDragging):hover .mainProductImg {
   transform: scale(1.04);
+}
+
+.imageGallerySwipeable {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+}
+
+.imageGallerySwipeable:focus-visible {
+  outline: 2px solid var(--color-palm);
+  outline-offset: 3px;
+}
+
+.imageGalleryDragging {
+  cursor: grabbing;
+}
+
+.carouselTrack {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  will-change: transform;
+}
+
+.carouselTrackAnimated {
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.carouselSlide {
+  position: relative;
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.galleryNavBtn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 12;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(40, 38, 0, 0.55);
+  color: #ffffff;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 0.2s ease, transform 0.2s ease, background-color 0.2s ease;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.galleryNavBtn:hover {
+  background: rgba(40, 38, 0, 0.82);
+  transform: translateY(-50%) scale(1.06);
+}
+
+.galleryNavBtn:active {
+  transform: translateY(-50%) scale(0.95);
+}
+
+.galleryNavPrev {
+  left: 14px;
+}
+
+.galleryNavNext {
+  right: 14px;
+}
+
+@media (hover: hover) {
+  .galleryNavBtn {
+    opacity: 0;
+  }
+
+  .imageGalleryContainer:hover .galleryNavBtn,
+  .imageGalleryContainer:focus-within .galleryNavBtn {
+    opacity: 1;
+  }
+}
+
+.galleryDotsBar {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(40, 38, 0, 0.48);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.galleryDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.48);
+  cursor: pointer;
+  transition: width 0.25s ease, background-color 0.25s ease;
+}
+
+.galleryDotActive {
+  width: 20px;
+  background: var(--color-lemonade);
+}
+
+.galleryCounterPill {
+  position: absolute;
+  bottom: 16px;
+  right: 16px;
+  z-index: 12;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(40, 38, 0, 0.55);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
 }
 
 .cardTag {

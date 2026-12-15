@@ -303,9 +303,243 @@ export default function ProductPage({ params }: ProductPageProps) {
 
   const updateProductMut = useMutation(api.products.updateProduct);
 
-  // Selected thumbnail/main image state
-  const [selectedImage, setSelectedImage] = useState<string>("");
-  const activeImage = selectedImage || product?.image || "";
+  // Build deduplicated gallery image list for infinite swipe carousel
+  const galleryImages = useMemo<string[]>(() => {
+    const list: string[] = [];
+    const seen = new Set<string>();
+    const add = (url?: string) => {
+      if (typeof url === "string" && url.trim() && !seen.has(url)) {
+        seen.add(url);
+        list.push(url);
+      }
+    };
+    if (Array.isArray(product?.images) && product.images.length > 0) {
+      if (product?.image && !product.images.includes(product.image)) {
+        add(product.image);
+      }
+      for (const img of product.images) add(img);
+    } else {
+      add(product?.image);
+    }
+    return list;
+  }, [product?.image, product?.images]);
+
+  const hasMultipleImages = galleryImages.length > 1;
+  // Clone-padded track: [last, ...realImages, first] for seamless infinite wrap-around
+  const extendedImages = useMemo<string[]>(() => {
+    if (galleryImages.length <= 1) return galleryImages;
+    return [
+      galleryImages[galleryImages.length - 1],
+      ...galleryImages,
+      galleryImages[0],
+    ];
+  }, [galleryImages]);
+
+  const [trackIndex, setTrackIndex] = useState<number>(1);
+  const [isTrackTransitioning, setIsTrackTransitioning] = useState<boolean>(false);
+  const [dragOffsetX, setDragOffsetX] = useState<number>(0);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+
+  const galleryContainerRef = useRef<HTMLDivElement>(null);
+  const swipeStateRef = useRef<{
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    startTime: number;
+    direction: "horizontal" | "vertical" | null;
+    lastDx: number;
+  }>({
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    direction: null,
+    lastDx: 0,
+  });
+
+  // Reset carousel to first image when product changes
+  useEffect(() => {
+    setIsTrackTransitioning(false);
+    setTrackIndex(1);
+    setDragOffsetX(0);
+    setIsDragging(false);
+  }, [product?.id, galleryImages.length]);
+
+  const activeRealIndex = useMemo(() => {
+    const count = galleryImages.length;
+    if (count <= 1) return 0;
+    if (trackIndex <= 0) return count - 1;
+    if (trackIndex >= count + 1) return 0;
+    return trackIndex - 1;
+  }, [trackIndex, galleryImages.length]);
+
+  const activeImage = galleryImages[activeRealIndex] || product?.image || "";
+
+  const goToNextImage = () => {
+    if (!hasMultipleImages) return;
+    const count = galleryImages.length;
+    if (trackIndex >= count + 1) {
+      // Rapid swipe safety: normalize clone before advancing
+      setIsTrackTransitioning(false);
+      setTrackIndex(1);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setIsTrackTransitioning(true);
+          setTrackIndex(2);
+        });
+      });
+      return;
+    }
+    setIsTrackTransitioning(true);
+    setTrackIndex((prev) => Math.min(prev + 1, count + 1));
+  };
+
+  const goToPrevImage = () => {
+    if (!hasMultipleImages) return;
+    const count = galleryImages.length;
+    if (trackIndex <= 0) {
+      // Rapid swipe safety: normalize clone before stepping back
+      setIsTrackTransitioning(false);
+      setTrackIndex(count);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setIsTrackTransitioning(true);
+          setTrackIndex(count - 1);
+        });
+      });
+      return;
+    }
+    setIsTrackTransitioning(true);
+    setTrackIndex((prev) => Math.max(prev - 1, 0));
+  };
+
+  const goToImageIndex = (realIdx: number) => {
+    if (!hasMultipleImages) return;
+    setIsTrackTransitioning(true);
+    setTrackIndex(realIdx + 1);
+  };
+
+  const handleTrackTransitionEnd = () => {
+    if (!hasMultipleImages) return;
+    const count = galleryImages.length;
+    if (trackIndex >= count + 1) {
+      setIsTrackTransitioning(false);
+      setTrackIndex(1);
+    } else if (trackIndex <= 0) {
+      setIsTrackTransitioning(false);
+      setTrackIndex(count);
+    }
+  };
+
+  const handleGalleryPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!hasMultipleImages) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("button")) return;
+
+    // Normalize clone index immediately if user grabs mid-wrap
+    const count = galleryImages.length;
+    if (trackIndex >= count + 1) {
+      setIsTrackTransitioning(false);
+      setTrackIndex(1);
+    } else if (trackIndex <= 0) {
+      setIsTrackTransitioning(false);
+      setTrackIndex(count);
+    }
+
+    swipeStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      direction: null,
+      lastDx: 0,
+    };
+  };
+
+  const handleGalleryPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = swipeStateRef.current;
+    if (state.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+
+    if (!state.direction) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        state.direction = "vertical";
+        state.pointerId = null;
+        return;
+      }
+      state.direction = "horizontal";
+      setIsDragging(true);
+      setIsTrackTransitioning(false);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture is unsupported
+      }
+    }
+
+    if (state.direction === "horizontal") {
+      state.lastDx = dx;
+      setDragOffsetX(dx);
+    }
+  };
+
+  const finishGallerySwipe = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = swipeStateRef.current;
+    if (state.pointerId !== e.pointerId) return;
+
+    const wasHorizontal = state.direction === "horizontal";
+    const dx = state.lastDx;
+    const elapsed = Math.max(1, Date.now() - state.startTime);
+    const velocity = Math.abs(dx) / elapsed;
+
+    swipeStateRef.current = {
+      pointerId: null,
+      startX: 0,
+      startY: 0,
+      startTime: 0,
+      direction: null,
+      lastDx: 0,
+    };
+
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+
+    if (!wasHorizontal) return;
+
+    setIsDragging(false);
+    setDragOffsetX(0);
+
+    const containerWidth = galleryContainerRef.current?.offsetWidth ?? 360;
+    const distanceThreshold = Math.min(60, containerWidth * 0.18);
+    const isFlick = Math.abs(dx) > 24 && velocity > 0.35;
+
+    if (dx < -distanceThreshold || (dx < 0 && isFlick)) {
+      goToNextImage();
+    } else if (dx > distanceThreshold || (dx > 0 && isFlick)) {
+      goToPrevImage();
+    } else {
+      setIsTrackTransitioning(true);
+    }
+  };
+
+  const handleGalleryKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!hasMultipleImages) return;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      goToNextImage();
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      goToPrevImage();
+    }
+  };
 
   const [selectedColor, setSelectedColor] = useState<string>("");
   const [selectedSize, setSelectedSize] = useState<string>("");
@@ -577,7 +811,19 @@ export default function ProductPage({ params }: ProductPageProps) {
       <section className={styles.heroShowcase}>
         {/* Left Column: Image Frame */}
         <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%" }}>
-          <div className={styles.imageGalleryContainer}>
+          <div
+            ref={galleryContainerRef}
+            className={`${styles.imageGalleryContainer} ${hasMultipleImages ? styles.imageGallerySwipeable : ""} ${isDragging ? styles.imageGalleryDragging : ""}`}
+            tabIndex={hasMultipleImages ? 0 : undefined}
+            role={hasMultipleImages ? "region" : undefined}
+            aria-roledescription={hasMultipleImages ? "carousel" : undefined}
+            aria-label={hasMultipleImages ? `${product.title} image gallery` : undefined}
+            onPointerDown={handleGalleryPointerDown}
+            onPointerMove={handleGalleryPointerMove}
+            onPointerUp={finishGallerySwipe}
+            onPointerCancel={finishGallerySwipe}
+            onKeyDown={handleGalleryKeyDown}
+          >
             {product.tag && (
               <span className={styles.cardTag}>
                 {product.tag === "import" ? "Foreign Import" : product.tag}
@@ -588,25 +834,93 @@ export default function ProductPage({ params }: ProductPageProps) {
                 -{discountPercent}% OFF
               </span>
             )}
-            <Image
-              src={activeImage}
-              alt={product.title}
-              fill
-              priority
-              className={styles.mainProductImg}
-              sizes="(max-width: 992px) 100vw, 50vw"
-            />
+            {hasMultipleImages ? (
+              <>
+                <div
+                  className={`${styles.carouselTrack} ${isTrackTransitioning && !isDragging ? styles.carouselTrackAnimated : ""}`}
+                  style={{
+                    transform: `translate3d(calc(-${trackIndex * 100}% + ${dragOffsetX}px), 0, 0)`,
+                  }}
+                  onTransitionEnd={handleTrackTransitionEnd}
+                >
+                  {extendedImages.map((imgUrl, idx) => (
+                    <div key={`${imgUrl}-${idx}`} className={styles.carouselSlide}>
+                      <Image
+                        src={imgUrl}
+                        alt={`${product.title} — image ${idx === 0 ? galleryImages.length : idx === extendedImages.length - 1 ? 1 : idx}`}
+                        fill
+                        priority={idx === 1}
+                        draggable={false}
+                        className={styles.mainProductImg}
+                        sizes="(max-width: 992px) 100vw, 50vw"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Previous / Next Navigation Arrows */}
+                <button
+                  type="button"
+                  onClick={goToPrevImage}
+                  className={`${styles.galleryNavBtn} ${styles.galleryNavPrev}`}
+                  aria-label="Previous image"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="15 18 9 12 15 6" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={goToNextImage}
+                  className={`${styles.galleryNavBtn} ${styles.galleryNavNext}`}
+                  aria-label="Next image"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
+
+                {/* Pagination Dots */}
+                <div className={styles.galleryDotsBar} role="tablist" aria-label="Product images">
+                  {galleryImages.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeRealIndex === idx}
+                      aria-label={`View image ${idx + 1} of ${galleryImages.length}`}
+                      onClick={() => goToImageIndex(idx)}
+                      className={`${styles.galleryDot} ${activeRealIndex === idx ? styles.galleryDotActive : ""}`}
+                    />
+                  ))}
+                </div>
+
+                {/* Slide Counter */}
+                <span className={styles.galleryCounterPill}>
+                  {activeRealIndex + 1} / {galleryImages.length}
+                </span>
+              </>
+            ) : (
+              <Image
+                src={activeImage}
+                alt={product.title}
+                fill
+                priority
+                className={styles.mainProductImg}
+                sizes="(max-width: 992px) 100vw, 50vw"
+              />
+            )}
           </div>
           {/* Multiple thumbnails rendering */}
-          {product.images && product.images.length > 0 && (
+          {galleryImages.length > 1 && (
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-              {product.images.map((imgUrl: string, idx: number) => (
+              {galleryImages.map((imgUrl: string, idx: number) => (
                 <div
                   key={idx}
-                  onClick={() => setSelectedImage(imgUrl)}
+                  onClick={() => goToImageIndex(idx)}
                   style={{
                     width: 70, height: 70, position: "relative", borderRadius: 10, overflow: "hidden",
-                    border: activeImage === imgUrl ? "2px solid var(--color-palm)" : "1.5px solid var(--color-border)",
+                    border: activeRealIndex === idx ? "2px solid var(--color-palm)" : "1.5px solid var(--color-border)",
                     cursor: "pointer", transition: "all 0.2s ease", backgroundColor: "var(--color-sand)"
                   }}
                 >
