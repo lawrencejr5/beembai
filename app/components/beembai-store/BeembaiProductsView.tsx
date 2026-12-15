@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { usePaginatedQuery, useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import styles from "@/app/(admin)/admin/admin.module.css";
@@ -40,6 +40,7 @@ export default function BeembaiProductsView({
   const [weightModalProduct, setWeightModalProduct] = useState<any | null>(null);
 
   const deleteProduct = useMutation(api.beembaiStore.adminDeleteProduct);
+  const bulkDeleteProducts = useMutation(api.beembaiStore.adminDeleteProducts);
 
   const { results: products, status, loadMore } = usePaginatedQuery(
     api.beembaiStore.getBeembaiStoreProducts,
@@ -61,6 +62,11 @@ export default function BeembaiProductsView({
 
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{ id: Id<"products">; title: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<Id<"products">>>(
+    () => new Set(),
+  );
+  const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
 
   const filtered = useMemo(() => {
     const list = products ?? [];
@@ -77,6 +83,63 @@ export default function BeembaiProductsView({
       (p.categoryName && p.categoryName.toLowerCase().includes(term))
     );
   }, [products, search]);
+
+  const visibleSelectedIds = useMemo(() => {
+    const visibleSet = new Set(filtered.map((p) => p._id));
+    return Array.from(selectedIds).filter((id) => visibleSet.has(id));
+  }, [filtered, selectedIds]);
+
+  const allVisibleSelected =
+    filtered.length > 0 && visibleSelectedIds.length === filtered.length;
+  const someVisibleSelected =
+    visibleSelectedIds.length > 0 && !allVisibleSelected;
+
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const handleToggleSelect = useCallback((productId: Id<"products">) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) next.delete(productId);
+      else next.add(productId);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectAll = useCallback(() => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const p of filtered) next.delete(p._id);
+      } else {
+        for (const p of filtered) next.add(p._id);
+      }
+      return next;
+    });
+  }, [allVisibleSelected, filtered]);
+
+  const handleBulkDelete = useCallback(async () => {
+    if (visibleSelectedIds.length === 0) return;
+    setIsBulkDeleting(true);
+    try {
+      await bulkDeleteProducts({ productIds: visibleSelectedIds });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of visibleSelectedIds) next.delete(id);
+        return next;
+      });
+      setShowBulkDeleteModal(false);
+    } catch (e) {
+      console.error("Failed to delete selected Beembai products:", e);
+      alert("Failed to delete selected products. Please try again.");
+    } finally {
+      setIsBulkDeleting(false);
+    }
+  }, [visibleSelectedIds, bulkDeleteProducts]);
 
   return (
     <div className={styles.adminContent}>
@@ -132,6 +195,11 @@ export default function BeembaiProductsView({
                   setIsDeleting(true);
                   try {
                     await deleteProduct({ productId: deleteConfirmTarget.id });
+                    setSelectedIds((prev) => {
+                      const next = new Set(prev);
+                      next.delete(deleteConfirmTarget.id);
+                      return next;
+                    });
                     setDeleteConfirmTarget(null);
                   } catch (e) {
                     console.error(e);
@@ -141,6 +209,78 @@ export default function BeembaiProductsView({
                 }}
               >
                 {isDeleting ? "Deleting..." : "Delete Product"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Delete Confirmation Modal */}
+      {showBulkDeleteModal && (
+        <div
+          className={styles.modalOverlay}
+          onClick={() => !isBulkDeleting && setShowBulkDeleteModal(false)}
+        >
+          <div
+            className={styles.modal}
+            style={{ maxWidth: 440, padding: 24 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div
+                style={{
+                  width: 56,
+                  height: 56,
+                  borderRadius: "50%",
+                  background: "#fef2f2",
+                  border: "1px solid #fee2e2",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  margin: "0 auto 16px",
+                  color: "#dc2626",
+                }}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 6h18" />
+                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                  <line x1="10" y1="11" x2="10" y2="17" />
+                  <line x1="14" y1="11" x2="14" y2="17" />
+                </svg>
+              </div>
+              <h3 style={{ fontSize: 18, fontWeight: 700, color: "#1a1900", margin: "0 0 8px" }}>
+                Delete {visibleSelectedIds.length} Selected Product{visibleSelectedIds.length === 1 ? "" : "s"}?
+              </h3>
+              <p style={{ fontSize: 13, color: "#6b6540", margin: 0, lineHeight: 1.5 }}>
+                Are you sure you want to permanently delete{" "}
+                <strong>{visibleSelectedIds.length}</strong> Beembai Official
+                Store listing{visibleSelectedIds.length === 1 ? "" : "s"}? This
+                action cannot be undone.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: 12, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnSecondary}`}
+                onClick={() => setShowBulkDeleteModal(false)}
+                disabled={isBulkDeleting}
+                style={{ flex: 1 }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnDanger}`}
+                disabled={isBulkDeleting}
+                id="confirm-bulk-delete-beembai-products"
+                style={{ flex: 1, backgroundColor: "#dc2626", color: "#ffffff", borderColor: "#dc2626" }}
+                onClick={handleBulkDelete}
+              >
+                {isBulkDeleting
+                  ? "Deleting..."
+                  : `Delete ${visibleSelectedIds.length}`}
               </button>
             </div>
           </div>
@@ -200,6 +340,46 @@ export default function BeembaiProductsView({
           </div>
         </div>
 
+        {visibleSelectedIds.length > 0 && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 12,
+              padding: "12px 20px",
+              backgroundColor: "rgba(99, 109, 33, 0.08)",
+              borderBottom: "1px solid #e8e2d0",
+            }}
+          >
+            <span style={{ fontSize: 13.5, fontWeight: 700, color: "#282600" }}>
+              {visibleSelectedIds.length} product
+              {visibleSelectedIds.length === 1 ? "" : "s"} selected
+            </span>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+                onClick={() => setSelectedIds(new Set())}
+                disabled={isBulkDeleting}
+              >
+                Clear Selection
+              </button>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnDanger} ${styles.btnSm}`}
+                onClick={() => setShowBulkDeleteModal(true)}
+                disabled={isBulkDeleting}
+                id="bulk-delete-beembai-products-btn"
+                style={{ backgroundColor: "#dc2626", color: "#ffffff", borderColor: "#dc2626" }}
+              >
+                Delete Selected ({visibleSelectedIds.length})
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className={styles.tableWrapper}>
           {status === "LoadingFirstPage" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 16, padding: "20px 24px" }}>
@@ -222,6 +402,16 @@ export default function BeembaiProductsView({
             <table className={styles.adminTable}>
               <thead>
                 <tr>
+                  <th style={{ width: 40, textAlign: "center" }}>
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={handleToggleSelectAll}
+                      aria-label="Select all products"
+                      style={{ width: 16, height: 16, cursor: "pointer", accentColor: "#636d21" }}
+                    />
+                  </th>
                   <th>Product</th>
                   <th>Category</th>
                   <th>Price</th>
@@ -231,8 +421,26 @@ export default function BeembaiProductsView({
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((product) => (
-                  <tr key={product._id}>
+                {filtered.map((product) => {
+                  const isSelected = selectedIds.has(product._id);
+                  return (
+                  <tr
+                    key={product._id}
+                    style={
+                      isSelected
+                        ? { backgroundColor: "rgba(99, 109, 33, 0.08)" }
+                        : undefined
+                    }
+                  >
+                    <td style={{ width: 40, textAlign: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => handleToggleSelect(product._id)}
+                        aria-label={`Select ${product.title}`}
+                        style={{ width: 16, height: 16, cursor: "pointer", accentColor: "#636d21" }}
+                      />
+                    </td>
                     <td>
                       <Link
                         href={`${basePath}/products/${product._id}`}
@@ -317,7 +525,8 @@ export default function BeembaiProductsView({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}

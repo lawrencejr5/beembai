@@ -468,6 +468,23 @@ export const deleteProduct = mutation({
   },
 });
 
+export const deleteProducts = mutation({
+  args: { productIds: v.array(v.id("products")) },
+  handler: async (ctx, args) => {
+    await requireAdmin(ctx);
+    const uniqueIds = Array.from(new Set(args.productIds));
+    let deletedCount = 0;
+    for (const productId of uniqueIds) {
+      const existing = await ctx.db.get(productId);
+      if (existing) {
+        await ctx.db.delete(productId);
+        deletedCount++;
+      }
+    }
+    return { deletedCount };
+  },
+});
+
 // ── Category Management ───────────────────────────────────
 
 export const getAllCategoriesAdmin = query({

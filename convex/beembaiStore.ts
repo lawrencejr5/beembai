@@ -631,6 +631,40 @@ export const adminDeleteProduct = mutation({
   },
 });
 
+// ── Mutation: Bulk delete Beembai Official Store products ──
+export const adminDeleteProducts = mutation({
+  args: { productIds: v.array(v.id("products")) },
+  handler: async (ctx, args) => {
+    await requireBeembaiStoreAccess(ctx);
+
+    const store = await ctx.db
+      .query("stores")
+      .withIndex("by_slug", (q) => q.eq("slug", BEEMBAI_STORE_SLUG))
+      .unique();
+    if (!store) {
+      throw new Error("Beembai Official Store not found");
+    }
+
+    const uniqueIds = Array.from(new Set(args.productIds));
+    const toDelete: typeof uniqueIds = [];
+
+    for (const productId of uniqueIds) {
+      const product = await ctx.db.get(productId);
+      if (!product) continue;
+      if (product.storeId !== store._id) {
+        throw new Error("Unauthorized: one or more products do not belong to Beembai Official Store");
+      }
+      toDelete.push(productId);
+    }
+
+    for (const productId of toDelete) {
+      await ctx.db.delete(productId);
+    }
+
+    return { deletedCount: toDelete.length };
+  },
+});
+
 // ── Internal Mutation: Unassign any foreign-import products from Beembai store ──
 export const unassignForeignProductStoreIds = internalMutation({
   args: {},

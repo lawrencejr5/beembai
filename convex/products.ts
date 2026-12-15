@@ -386,6 +386,41 @@ export const sellerDeleteProduct = mutation({
   },
 });
 
+// Delete multiple products owned by the current seller
+export const sellerDeleteProducts = mutation({
+  args: { productIds: v.array(v.id("products")) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) {
+      throw new Error("Unauthorized");
+    }
+
+    const ownedStores = await ctx.db
+      .query("stores")
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
+      .collect();
+    const ownedStoreIds = new Set(ownedStores.map((s) => s._id));
+
+    const uniqueIds = Array.from(new Set(args.productIds));
+    const toDelete: typeof uniqueIds = [];
+
+    for (const productId of uniqueIds) {
+      const product = await ctx.db.get(productId);
+      if (!product) continue;
+      if (!product.storeId || !ownedStoreIds.has(product.storeId)) {
+        throw new Error("Unauthorized: you do not own one or more selected products");
+      }
+      toDelete.push(productId);
+    }
+
+    for (const productId of toDelete) {
+      await ctx.db.delete(productId);
+    }
+
+    return { deletedCount: toDelete.length };
+  },
+});
+
 // Create a new foreign product in the database so that it has a valid Convex ID for the cart
 export const createForeignProduct = mutation({
   args: {

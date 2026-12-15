@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
@@ -35,8 +35,14 @@ export default function SellerProductsPage() {
   const [weightModalProduct, setWeightModalProduct] = useState<any | null>(null);
 
   const deleteProductMut = useMutation(api.products.sellerDeleteProduct);
+  const bulkDeleteProductsMut = useMutation(api.products.sellerDeleteProducts);
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{ id: Id<"products">; title: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<Id<"products">>>(
+    () => new Set(),
+  );
+  const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
 
   // Fetch products conditionally
   const allStoresProducts = useQuery(
@@ -78,6 +84,64 @@ export default function SellerProductsPage() {
   }, [rawProducts, statusFilter, searchQuery]);
 
   const hasApprovedStores = stores.some((s) => s.status === "approved");
+
+  const visibleSelectedIds = useMemo(() => {
+    const visibleSet = new Set(filteredProducts.map((p) => p._id));
+    return Array.from(selectedIds).filter((id) => visibleSet.has(id));
+  }, [filteredProducts, selectedIds]);
+
+  const allVisibleSelected =
+    filteredProducts.length > 0 &&
+    visibleSelectedIds.length === filteredProducts.length;
+  const someVisibleSelected =
+    visibleSelectedIds.length > 0 && !allVisibleSelected;
+
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const handleToggleSelect = useCallback((productId: Id<"products">) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) next.delete(productId);
+      else next.add(productId);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectAll = useCallback(() => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const p of filteredProducts) next.delete(p._id);
+      } else {
+        for (const p of filteredProducts) next.add(p._id);
+      }
+      return next;
+    });
+  }, [allVisibleSelected, filteredProducts]);
+
+  const handleBulkDelete = useCallback(async () => {
+    if (visibleSelectedIds.length === 0) return;
+    setIsBulkDeleting(true);
+    try {
+      await bulkDeleteProductsMut({ productIds: visibleSelectedIds });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of visibleSelectedIds) next.delete(id);
+        return next;
+      });
+      setShowBulkDeleteModal(false);
+    } catch (e) {
+      console.error("Failed to delete selected products:", e);
+      alert("Failed to delete selected products. Please try again.");
+    } finally {
+      setIsBulkDeleting(false);
+    }
+  }, [visibleSelectedIds, bulkDeleteProductsMut]);
 
   return (
     <div className={styles.sellerContent}>
@@ -133,6 +197,11 @@ export default function SellerProductsPage() {
                   setIsDeleting(true);
                   try {
                     await deleteProductMut({ productId: deleteConfirmTarget.id });
+                    setSelectedIds((prev) => {
+                      const next = new Set(prev);
+                      next.delete(deleteConfirmTarget.id);
+                      return next;
+                    });
                     setDeleteConfirmTarget(null);
                   } catch (e) {
                     console.error(e);
@@ -142,6 +211,78 @@ export default function SellerProductsPage() {
                 }}
               >
                 {isDeleting ? "Deleting..." : "Delete Product"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Delete Confirmation Modal */}
+      {showBulkDeleteModal && (
+        <div
+          className={styles.modalOverlay}
+          onClick={() => !isBulkDeleting && setShowBulkDeleteModal(false)}
+        >
+          <div
+            className={styles.modal}
+            style={{ maxWidth: 440, padding: 24 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div
+                style={{
+                  width: 56,
+                  height: 56,
+                  borderRadius: "50%",
+                  background: "#fef2f2",
+                  border: "1px solid #fee2e2",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  margin: "0 auto 16px",
+                  color: "#dc2626",
+                }}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 6h18" />
+                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                  <line x1="10" y1="11" x2="10" y2="17" />
+                  <line x1="14" y1="11" x2="14" y2="17" />
+                </svg>
+              </div>
+              <h3 style={{ fontSize: 18, fontWeight: 700, color: "var(--seller-text-primary, #1f211d)", margin: "0 0 8px" }}>
+                Delete {visibleSelectedIds.length} Selected Product{visibleSelectedIds.length === 1 ? "" : "s"}?
+              </h3>
+              <p style={{ fontSize: 13, color: "var(--seller-text-secondary, #6b7280)", margin: 0, lineHeight: 1.5 }}>
+                Are you sure you want to permanently delete{" "}
+                <strong>{visibleSelectedIds.length}</strong> product listing
+                {visibleSelectedIds.length === 1 ? "" : "s"}? This action cannot
+                be undone.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: 12, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnSecondary}`}
+                onClick={() => setShowBulkDeleteModal(false)}
+                disabled={isBulkDeleting}
+                style={{ flex: 1 }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnDanger}`}
+                disabled={isBulkDeleting}
+                id="confirm-bulk-delete-seller-products"
+                style={{ flex: 1, backgroundColor: "#dc2626", color: "#ffffff", borderColor: "#dc2626" }}
+                onClick={handleBulkDelete}
+              >
+                {isBulkDeleting
+                  ? "Deleting..."
+                  : `Delete ${visibleSelectedIds.length}`}
               </button>
             </div>
           </div>
@@ -212,6 +353,52 @@ export default function SellerProductsPage() {
 
       {/* Products Table Card */}
       <div className={styles.sellerCard}>
+        {visibleSelectedIds.length > 0 && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 12,
+              padding: "12px 20px",
+              backgroundColor: "rgba(99, 109, 33, 0.08)",
+              borderBottom: "1px solid var(--seller-border, #e8e2d0)",
+            }}
+          >
+            <span style={{ fontSize: 13.5, fontWeight: 700, color: "var(--seller-text-primary, #282600)" }}>
+              {visibleSelectedIds.length} product
+              {visibleSelectedIds.length === 1 ? "" : "s"} selected
+            </span>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnSecondary}`}
+                style={{ padding: "6px 12px", fontSize: 12.5 }}
+                onClick={() => setSelectedIds(new Set())}
+                disabled={isBulkDeleting}
+              >
+                Clear Selection
+              </button>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnDanger}`}
+                style={{
+                  padding: "6px 14px",
+                  fontSize: 12.5,
+                  backgroundColor: "#dc2626",
+                  color: "#ffffff",
+                  borderColor: "#dc2626",
+                }}
+                onClick={() => setShowBulkDeleteModal(true)}
+                disabled={isBulkDeleting}
+                id="bulk-delete-seller-products-btn"
+              >
+                Delete Selected ({visibleSelectedIds.length})
+              </button>
+            </div>
+          </div>
+        )}
         {rawProducts === undefined ? (
           <div className={styles.sellerCardBody}>
             <div className={styles.skeleton} style={{ height: 160 }} />
@@ -233,6 +420,16 @@ export default function SellerProductsPage() {
             <table className={styles.sellerTable}>
               <thead>
                 <tr>
+                  <th style={{ width: 40, textAlign: "center" }}>
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={handleToggleSelectAll}
+                      aria-label="Select all products"
+                      style={{ width: 16, height: 16, cursor: "pointer", accentColor: "#636d21" }}
+                    />
+                  </th>
                   <th>Product</th>
                   <th>Category</th>
                   <th>Condition</th>
@@ -246,8 +443,25 @@ export default function SellerProductsPage() {
               <tbody>
                 {filteredProducts.map((p) => {
                   const status = p.status || "approved";
+                  const isSelected = selectedIds.has(p._id);
                   return (
-                    <tr key={p._id}>
+                    <tr
+                      key={p._id}
+                      style={
+                        isSelected
+                          ? { backgroundColor: "rgba(99, 109, 33, 0.08)" }
+                          : undefined
+                      }
+                    >
+                      <td style={{ width: 40, textAlign: "center" }}>
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => handleToggleSelect(p._id)}
+                          aria-label={`Select ${p.title}`}
+                          style={{ width: 16, height: 16, cursor: "pointer", accentColor: "#636d21" }}
+                        />
+                      </td>
                       <td>
                         <div
                           style={{
