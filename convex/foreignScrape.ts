@@ -471,7 +471,7 @@ function extractJsonLdVariants(rawHtml: string): {
 }
 
 /**
- * Scrape a product URL using Firecrawl's /v1/scrape endpoint with
+ * Scrape a product URL using Firecrawl's /v2/scrape endpoint with
  * structured JSON extraction. Returns a normalized product object.
  */
 export const scrapeProductUrl = action({
@@ -613,18 +613,21 @@ export const scrapeProductUrl = action({
 
     const requestBody = {
       url: args.url,
-      formats: ["extract", "rawHtml"],
-      extract: {
-        schema: extractSchema,
-        prompt:
-          "Extract the product title, base numeric price (no symbols), currency (3-letter code like USD/GBP/EUR or the symbol), the main product image absolute URL, a short description, the brand name, whether it is in stock (true/false), and ALL selectable product options grouped under options (such as Size, Color, Storage, Capacity, Style, Model, Edition, Pack Size). For each option value in options[].values, put the clean choice name in label (strip any price text out of label), put the exact numeric price for that choice in price when displayed (e.g. 1099), or put the signed numeric difference in priceDelta when shown as a relative upgrade (e.g. +100 for '+$100' or -20 for '-$20'), and only set inStock: false if the option is explicitly marked Out of Stock, Sold Out, or Unavailable. If the page lists exact prices for specific combinations of multiple options (like Color + Size or Storage + Model), also include them in variantPrices. Include general variants if needed, star rating, review count, and shipping/package weight converted to numeric kilograms (weightKg). Output only numbers for price, priceDelta, and weight.",
-      },
+      formats: [
+        {
+          type: "json",
+          schema: extractSchema,
+          prompt:
+            "Extract the product title, base numeric price (no symbols), currency (3-letter code like USD/GBP/EUR or the symbol), the main product image absolute URL, a short description, the brand name, whether it is in stock (true/false), and ALL selectable product options grouped under options (such as Size, Color, Storage, Capacity, Style, Model, Edition, Pack Size). For each option value in options[].values, put the clean choice name in label (strip any price text out of label), put the exact numeric price for that choice in price when displayed (e.g. 1099), or put the signed numeric difference in priceDelta when shown as a relative upgrade (e.g. +100 for '+$100' or -20 for '-$20'), and only set inStock: false if the option is explicitly marked Out of Stock, Sold Out, or Unavailable. If the page lists exact prices for specific combinations of multiple options (like Color + Size or Storage + Model), also include them in variantPrices. Include general variants if needed, star rating, review count, and shipping/package weight converted to numeric kilograms (weightKg). Output only numbers for price, priceDelta, and weight.",
+        },
+        "rawHtml",
+      ],
       maxAge: 0,
     };
 
     let rawResponse: Response;
     try {
-      rawResponse = await fetch("https://api.firecrawl.dev/v1/scrape", {
+      rawResponse = await fetch("https://api.firecrawl.dev/v2/scrape", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -659,11 +662,13 @@ export const scrapeProductUrl = action({
       );
     }
 
-    // Navigate into the response shape: { success, extract: {...} } or { success, data: { extract: {...} } }
+    // Navigate into the v2 response shape: { success, data: { json: {...}, rawHtml: "..." } }
     const dataObj = data.data as Record<string, unknown> | undefined;
     const extract =
-      (data.extract as Record<string, unknown> | undefined) ??
+      (dataObj?.json as Record<string, unknown> | undefined) ??
+      (data.json as Record<string, unknown> | undefined) ??
       (dataObj?.extract as Record<string, unknown> | undefined) ??
+      (data.extract as Record<string, unknown> | undefined) ??
       {};
     const rawHtml =
       typeof data.rawHtml === "string"
