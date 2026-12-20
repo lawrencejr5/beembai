@@ -205,6 +205,63 @@ export default function BeembaiOrderDetailView({
                 </div>
               </div>
 
+              {(() => {
+                const billed =
+                  (order as any).giglShipmentDetails?.billed ??
+                  (order as any).giglShipmentDetails?.raw?.billed;
+                const billedTotal =
+                  typeof billed?.grandTotal === "number"
+                    ? Math.round(billed.grandTotal)
+                    : null;
+                const buyerPaid = order.shippingFee ?? 0;
+                const diff =
+                  billedTotal !== null ? billedTotal - buyerPaid : null;
+                if (billedTotal === null) return null;
+                return (
+                  <div
+                    style={{
+                      marginBottom: 14,
+                      padding: "10px 14px",
+                      borderRadius: 8,
+                      background:
+                        diff !== null && diff > 200 ? "#fff7ed" : "#f8fafc",
+                      border:
+                        diff !== null && diff > 200
+                          ? "1px solid #fdba74"
+                          : "1px solid #e2e8f0",
+                      fontSize: 12.5,
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: 16,
+                      alignItems: "center",
+                    }}
+                  >
+                    <span>
+                      <strong>Buyer Paid Shipping:</strong>{" "}
+                      {formatCurrency(buyerPaid)}
+                    </span>
+                    <span>
+                      <strong>GIGL Wallet Billed:</strong>{" "}
+                      {formatCurrency(billedTotal)}
+                    </span>
+                    {diff !== null && (
+                      <span
+                        style={{
+                          fontWeight: 700,
+                          color: diff > 200 ? "#c2410c" : "#15803d",
+                        }}
+                      >
+                        {diff === 0
+                          ? "✅ Exact match"
+                          : diff > 0
+                            ? `⚠️ +${formatCurrency(diff)} vs quote`
+                            : `✅ ${formatCurrency(Math.abs(diff))} under quote`}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
                   onClick={handleTrackWaybill}

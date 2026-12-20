@@ -7,6 +7,7 @@ import {
   buildStoreGroups,
   getShipmentView,
 } from "./shipments";
+import { parseWeightKg } from "./giglStations";
 
 // ── Queries ──────────────────────────────────────────────
 
@@ -108,6 +109,7 @@ export const createCheckoutOrders = mutation({
         title: v.string(),
         price: v.number(),
         quantity: v.number(),
+        weight: v.optional(v.number()),
         color: v.optional(v.string()),
         image: v.string(),
       })
@@ -122,13 +124,27 @@ export const createCheckoutOrders = mutation({
       stateName: v.string(),
       postalCode: v.string(),
       country: v.string(),
+      latitude: v.optional(v.number()),
+      longitude: v.optional(v.number()),
       pickupStationName: v.optional(v.string()),
       pickupStationAddress: v.optional(v.string()),
       pickupStationId: v.optional(v.number()),
+      pickupStationLatitude: v.optional(v.number()),
+      pickupStationLongitude: v.optional(v.number()),
     }),
     shippingMethod: v.string(),
     shippingFee: v.number(),
     totalAmount: v.number(),
+    storeShippingQuotes: v.optional(
+      v.array(
+        v.object({
+          storeKey: v.optional(v.string()),
+          storeId: v.optional(v.id("stores")),
+          shippingFee: v.number(),
+          quoteSnapshot: v.optional(v.any()),
+        })
+      )
+    ),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -147,17 +163,26 @@ export const createCheckoutOrders = mutation({
 
     const now = Date.now();
 
-    // 1. Look up and attach storeId for each product if missing
+    // 1. Look up and attach storeId and authoritative weight (kg) for each product
     const itemsWithStoreId = await Promise.all(
       args.items.map(async (item) => {
-        if (item.storeId) return item;
         const product = await ctx.db.get(item.productId);
+        const authoritativeWeight =
+          typeof item.weight === "number" && Number.isFinite(item.weight) && item.weight > 0
+            ? Number(item.weight.toFixed(2))
+            : parseWeightKg(product?.weight, product?.weightClass);
         return {
           ...item,
-          storeId: product?.storeId,
+          storeId: item.storeId ?? product?.storeId,
+          weight: authoritativeWeight,
         };
       })
     );
+
+    const beembaiStore = await ctx.db
+      .query("stores")
+      .withIndex("by_slug", (q) => q.eq("slug", "beembai-official"))
+      .unique();
 
     // 2. Group items by storeId (undefined storeId represents Beembai official store)
     const storeMap = new Map<string, typeof itemsWithStoreId>();
@@ -171,14 +196,48 @@ export const createCheckoutOrders = mutation({
     // 3. Generate a shared unique checkoutId
     const checkoutId = `chk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
-    // 4. Calculate total items subtotal to proportionally distribute shipping fee
+    // 4. Calculate total items subtotal for legacy proportional fallback
     const grandSubtotal = itemsWithStoreId.reduce(
       (sum, item) => sum + item.price * item.quantity,
       0
     );
 
     const storeEntries = Array.from(storeMap.entries());
+    const findStoreQuote = (key: string, groupStoreId: any) => {
+      if (!args.storeShippingQuotes || args.storeShippingQuotes.length === 0) {
+        return null;
+      }
+      return (
+        args.storeShippingQuotes.find(
+          (q) =>
+            (q.storeKey && q.storeKey === key) ||
+            (groupStoreId && q.storeId === groupStoreId) ||
+            (key === "__beembai_official__" &&
+              beembaiStore &&
+              q.storeId === beembaiStore._id) ||
+            (key === "__beembai_official__" && !q.storeId)
+        ) ?? null
+      );
+    };
+
+    const matchedQuotes = storeEntries.map(([key, groupItems]) => {
+      const groupStoreId =
+        key === "__beembai_official__" ? undefined : (groupItems[0].storeId as any);
+      return findStoreQuote(key, groupStoreId);
+    });
+    const hasExplicitQuotes = matchedQuotes.some((q) => q !== null);
+    const totalExplicitQuotedFee = matchedQuotes.reduce(
+      (sum, q) => sum + (q ? q.shippingFee : 0),
+      0
+    );
+    const unmatchedCount = matchedQuotes.filter((q) => q === null).length;
+
     let allocatedShippingSum = 0;
+    let remainingUnmatchedShipping = Math.max(
+      0,
+      args.shippingFee - totalExplicitQuotedFee
+    );
+    let unmatchedAllocated = 0;
     const orderIds: string[] = [];
 
     for (let i = 0; i < storeEntries.length; i++) {
@@ -191,9 +250,34 @@ export const createCheckoutOrders = mutation({
         0
       );
 
-      // Proportionate shipping fee allocation (last group absorbs any rounding discrepancy)
+      // Check if this store package contains import products
+      const isImportOrder = (
+        await Promise.all(
+          groupItems.map(async (item) => {
+            const prod = await ctx.db.get(item.productId);
+            return prod?.tag === "import" || prod?.categorySlug === "foreign-import";
+          })
+        )
+      ).some(Boolean);
+
+      const matchedQuote = matchedQuotes[i];
       let storeShippingFee = 0;
-      if (storeEntries.length === 1) {
+      if (hasExplicitQuotes) {
+        if (matchedQuote) {
+          storeShippingFee = matchedQuote.shippingFee;
+        } else {
+          // e.g. foreign-import group when domestic groups have explicit quotes
+          unmatchedAllocated++;
+          if (unmatchedAllocated === unmatchedCount) {
+            storeShippingFee = remainingUnmatchedShipping;
+            remainingUnmatchedShipping = 0;
+          } else {
+            const share = Math.round(remainingUnmatchedShipping / unmatchedCount);
+            storeShippingFee = share;
+            remainingUnmatchedShipping = Math.max(0, remainingUnmatchedShipping - share);
+          }
+        }
+      } else if (storeEntries.length === 1) {
         storeShippingFee = args.shippingFee;
       } else if (isLast) {
         storeShippingFee = Math.max(0, args.shippingFee - allocatedShippingSum);
@@ -204,16 +288,6 @@ export const createCheckoutOrders = mutation({
       }
 
       const storeTotalAmount = storeSubtotal + storeShippingFee;
-
-      // Check if this store package contains import products
-      const isImportOrder = (
-        await Promise.all(
-          groupItems.map(async (item) => {
-            const prod = await ctx.db.get(item.productId);
-            return prod?.tag === "import";
-          })
-        )
-      ).some(Boolean);
 
       const orderId = await ctx.db.insert("orders", {
         checkoutId,
@@ -227,6 +301,7 @@ export const createCheckoutOrders = mutation({
         shippingFee: storeShippingFee,
         totalAmount: storeTotalAmount,
         totalCheckoutAmount: args.totalAmount,
+        giglQuoteSnapshot: matchedQuote?.quoteSnapshot ?? undefined,
         paymentStatus: "unpaid",
         status: "placed",
         isImportOrder: isImportOrder || undefined,
@@ -264,6 +339,7 @@ export const createUnpaidOrder = mutation({
         title: v.string(),
         price: v.number(),
         quantity: v.number(),
+        weight: v.optional(v.number()),
         color: v.optional(v.string()),
         image: v.string(),
       })
@@ -278,13 +354,27 @@ export const createUnpaidOrder = mutation({
       stateName: v.string(),
       postalCode: v.string(),
       country: v.string(),
+      latitude: v.optional(v.number()),
+      longitude: v.optional(v.number()),
       pickupStationName: v.optional(v.string()),
       pickupStationAddress: v.optional(v.string()),
       pickupStationId: v.optional(v.number()),
+      pickupStationLatitude: v.optional(v.number()),
+      pickupStationLongitude: v.optional(v.number()),
     }),
     shippingMethod: v.string(),
     shippingFee: v.number(),
     totalAmount: v.number(),
+    storeShippingQuotes: v.optional(
+      v.array(
+        v.object({
+          storeKey: v.optional(v.string()),
+          storeId: v.optional(v.id("stores")),
+          shippingFee: v.number(),
+          quoteSnapshot: v.optional(v.any()),
+        })
+      )
+    ),
   },
   handler: async (ctx, args) => {
     // Delegates to multi-store order creation and returns primary orderId

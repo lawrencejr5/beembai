@@ -154,7 +154,9 @@ export default function CheckoutPage() {
   const verifyInlinePaymentForCheckout = useAction(
     api.paystackActions.verifyInlinePaymentForCheckout,
   );
-  const calculateGiglFee = useAction(api.gigl.calculateShippingFee);
+  const calculateCartShippingFees = useAction(
+    api.gigl.calculateCartShippingFees,
+  );
   const calculateInboundFee = useAction(api.gigl.calculateInboundShippingFee);
   const getServiceCentres = useAction(api.gigl.getServiceCentres);
 
@@ -172,6 +174,8 @@ export default function CheckoutPage() {
       name: string;
       code: string;
       address: string;
+      latitude?: number;
+      longitude?: number;
     }>
   >([]);
   const [selectedStationId, setSelectedStationId] = useState<number | null>(
@@ -184,18 +188,61 @@ export default function CheckoutPage() {
     (c) => c.serviceCentreId === selectedStationId,
   );
 
-  // GIG Logistics Live Shipping Calculation State
-  const [giglQuotes, setGiglQuotes] = useState({
-    pickupFee: 1500,
-    doorstepFee: 3500,
-    expressFee: 5500,
-    standardFee: 3500,
-    totalWeight: 0.5,
+  // GIG Logistics Live Shipping Calculation State (POST /price/v3 per store)
+  type StoreQuoteItem = {
+    storeKey: string;
+    storeId: string | null;
+    storeName: string;
+    senderStation: string;
+    receiverStation: string;
+    isInterstate: boolean;
+    totalWeight: number;
+    pickupFee: number | null;
+    doorstepFee: number | null;
+    expressFee: number | null;
+    snapshots: {
+      pickup: any;
+      doorstep: any;
+      express: any;
+    };
+  };
+
+  const [giglQuotes, setGiglQuotes] = useState<{
+    pickupFee: number | null;
+    doorstepFee: number | null;
+    expressFee: number | null;
+    pickupAvailable: boolean;
+    doorstepAvailable: boolean;
+    expressAvailable: boolean;
+    totalWeight: number;
+    receiverLatitude: number | null;
+    receiverLongitude: number | null;
+    storeQuotes: StoreQuoteItem[];
+    estimatedDaysPickup: string;
+    estimatedDaysDoorstep: string;
+    estimatedDaysExpress: string;
+    isCalculating: boolean;
+    hasLoaded: boolean;
+    error: string | null;
+  }>({
+    pickupFee: null,
+    doorstepFee: null,
+    expressFee: null,
+    pickupAvailable: true,
+    doorstepAvailable: true,
+    expressAvailable: true,
+    totalWeight: 0,
+    receiverLatitude: null,
+    receiverLongitude: null,
+    storeQuotes: [],
     estimatedDaysPickup: "1 - 2 business days",
     estimatedDaysDoorstep: "2 - 4 business days",
     estimatedDaysExpress: "1 - 2 business days",
     isCalculating: false,
+    hasLoaded: false,
+    error: null,
   });
+  const [quoteRetryCount, setQuoteRetryCount] = useState(0);
 
   // Initialize selected address/payment
   useEffect(() => {
@@ -230,6 +277,26 @@ export default function CheckoutPage() {
     isGuest || useManualAddress || !activeAddress
       ? guestAddress.city
       : activeAddress?.city;
+
+  const destinationLga =
+    isGuest || useManualAddress || !activeAddress
+      ? guestAddress.lga
+      : activeAddress?.lga;
+
+  const destinationStreetAddress =
+    isGuest || useManualAddress || !activeAddress
+      ? guestAddress.streetAddress
+      : activeAddress?.streetAddress;
+
+  const destinationLatitude =
+    isGuest || useManualAddress || !activeAddress
+      ? undefined
+      : (activeAddress as any)?.latitude;
+
+  const destinationLongitude =
+    isGuest || useManualAddress || !activeAddress
+      ? undefined
+      : (activeAddress as any)?.longitude;
 
   // Fetch GIGL physical service centres whenever the destination state/city changes
   useEffect(() => {
@@ -315,43 +382,113 @@ export default function CheckoutPage() {
     isCalculating: false,
   });
 
+  const domesticCartKey = domesticCart
+    .map((i: any) => `${i.product.id || i.product.title}:${i.quantity}`)
+    .join("|");
+
   useEffect(() => {
-    if (!destinationState && !destinationCity) return;
     if (domesticCart.length === 0) {
-      setGiglQuotes((prev) => ({ ...prev, isCalculating: false }));
+      setGiglQuotes((prev) => ({
+        ...prev,
+        pickupFee: 0,
+        doorstepFee: 0,
+        expressFee: 0,
+        storeQuotes: [],
+        totalWeight: 0,
+        isCalculating: false,
+        hasLoaded: true,
+        error: null,
+      }));
       return;
     }
 
+    if (!destinationState && !destinationCity) {
+      setGiglQuotes((prev) => ({
+        ...prev,
+        pickupFee: null,
+        doorstepFee: null,
+        expressFee: null,
+        storeQuotes: [],
+        isCalculating: false,
+        hasLoaded: false,
+        error: null,
+      }));
+      return;
+    }
+
+    if (!dbProducts) return;
+
     let isMounted = true;
-    setGiglQuotes((prev) => ({ ...prev, isCalculating: true }));
+    setGiglQuotes((prev) => ({
+      ...prev,
+      isCalculating: true,
+      error: null,
+    }));
 
     const timer = setTimeout(async () => {
       try {
-        const itemsPayload = domesticCart.map((i: any) => ({
-          title: i.product.title,
-          price: i.product.price,
-          quantity: i.quantity,
-          weight:
-            typeof i.product.weight === "number"
-              ? i.product.weight
-              : parseFloat(
-                  String(i.product.weight || "").replace(/[^0-9.]/g, ""),
-                ) || 0.5,
-        }));
+        const resolvedItems = domesticCart
+          .map((i: any) => {
+            const dbProd =
+              dbProducts.find((p: any) => p._id === i.product.id) ??
+              dbProducts.find((p: any) => p.title === i.product.title);
+            if (!dbProd) return null;
+            return {
+              productId: dbProd._id,
+              quantity: i.quantity,
+            };
+          })
+          .filter(
+            (x): x is { productId: any; quantity: number } => x !== null,
+          );
 
-        const res = await calculateGiglFee({
-          receiverState: destinationState || "Lagos",
+        if (resolvedItems.length === 0) {
+          if (isMounted) {
+            setGiglQuotes((prev) => ({
+              ...prev,
+              isCalculating: false,
+              hasLoaded: false,
+              error: "Could not resolve cart products for shipping calculation.",
+            }));
+          }
+          return;
+        }
+
+        const res = await calculateCartShippingFees({
+          items: resolvedItems,
+          receiverState: destinationState || destinationCity || "Lagos",
           receiverCity: destinationCity || undefined,
-          items: itemsPayload,
+          receiverLga: destinationLga || undefined,
+          receiverAddress: destinationStreetAddress || undefined,
+          receiverLatitude:
+            typeof destinationLatitude === "number"
+              ? destinationLatitude
+              : undefined,
+          receiverLongitude:
+            typeof destinationLongitude === "number"
+              ? destinationLongitude
+              : undefined,
+          pickupStationId: chosenStation?.serviceCentreId,
+          pickupStationName: chosenStation?.name,
+          pickupStationAddress: chosenStation?.address,
+          pickupStationLatitude: chosenStation?.latitude,
+          pickupStationLongitude: chosenStation?.longitude,
         });
 
-        if (isMounted && res) {
+        if (!isMounted) return;
+
+        if (res && res.success) {
           setGiglQuotes({
-            pickupFee: res.pickupFee ?? 1500,
-            doorstepFee: res.doorstepFee ?? res.standardFee ?? 3500,
-            expressFee: res.expressFee ?? 5500,
-            standardFee: res.doorstepFee ?? res.standardFee ?? 3500,
-            totalWeight: res.totalWeight ?? 0.5,
+            pickupFee: res.pickupFee ?? null,
+            doorstepFee: res.doorstepFee ?? null,
+            expressFee: res.expressFee ?? null,
+            pickupAvailable: Boolean(res.pickupAvailable),
+            doorstepAvailable: Boolean(res.doorstepAvailable),
+            expressAvailable: Boolean(res.expressAvailable),
+            totalWeight: res.totalWeight ?? 0,
+            receiverLatitude: res.receiverLatitude ?? null,
+            receiverLongitude: res.receiverLongitude ?? null,
+            storeQuotes: (res.storeQuotes ?? []) as StoreQuoteItem[],
             estimatedDaysPickup:
               res.estimatedDaysPickup ?? "1 - 2 business days",
             estimatedDaysDoorstep:
@@ -359,12 +496,39 @@ export default function CheckoutPage() {
             estimatedDaysExpress:
               res.estimatedDaysExpress ?? "1 - 2 business days",
             isCalculating: false,
+            hasLoaded: true,
+            error: null,
           });
+        } else {
+          setGiglQuotes((prev) => ({
+            ...prev,
+            pickupFee: null,
+            doorstepFee: null,
+            expressFee: null,
+            storeQuotes: [],
+            isCalculating: false,
+            hasLoaded: false,
+            error:
+              res?.error ||
+              "Unable to fetch live GIG Logistics shipping rates. Please retry.",
+          }));
         }
       } catch (err) {
         console.error("GIGL delivery fee calculation error:", err);
         if (isMounted) {
-          setGiglQuotes((prev) => ({ ...prev, isCalculating: false }));
+          setGiglQuotes((prev) => ({
+            ...prev,
+            pickupFee: null,
+            doorstepFee: null,
+            expressFee: null,
+            storeQuotes: [],
+            isCalculating: false,
+            hasLoaded: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : "Failed to calculate GIG Logistics shipping fees.",
+          }));
         }
       }
     }, 450);
@@ -373,12 +537,38 @@ export default function CheckoutPage() {
       isMounted = false;
       clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     destinationState,
     destinationCity,
-    selectedCart,
-    calculateGiglFee,
+    destinationLga,
+    destinationStreetAddress,
+    destinationLatitude,
+    destinationLongitude,
+    chosenStation?.serviceCentreId,
+    domesticCartKey,
+    calculateCartShippingFees,
     dbProducts,
+    quoteRetryCount,
+  ]);
+
+  useEffect(() => {
+    if (!giglQuotes.hasLoaded || giglQuotes.isCalculating || foreignOnly) return;
+    if (shippingMethod === "pickup" && !giglQuotes.pickupAvailable && giglQuotes.doorstepAvailable) {
+      setShippingMethod("doorstep");
+    } else if (shippingMethod === "express" && !giglQuotes.expressAvailable && giglQuotes.doorstepAvailable) {
+      setShippingMethod("doorstep");
+    } else if (shippingMethod === "doorstep" && !giglQuotes.doorstepAvailable && giglQuotes.pickupAvailable) {
+      setShippingMethod("pickup");
+    }
+  }, [
+    giglQuotes.hasLoaded,
+    giglQuotes.isCalculating,
+    giglQuotes.pickupAvailable,
+    giglQuotes.doorstepAvailable,
+    giglQuotes.expressAvailable,
+    shippingMethod,
+    foreignOnly,
   ]);
 
   useEffect(() => {
@@ -474,7 +664,7 @@ export default function CheckoutPage() {
     calculateInboundFee,
   ]);
 
-  const domesticShippingFee =
+  const selectedDomesticFee: number | null =
     domesticCart.length === 0
       ? 0
       : shippingMethod === "pickup"
@@ -482,13 +672,35 @@ export default function CheckoutPage() {
         : shippingMethod === "express"
           ? giglQuotes.expressFee
           : giglQuotes.doorstepFee;
-  const shippingFee = domesticShippingFee + foreignShipping.fee;
+  const domesticQuoteReady =
+    domesticCart.length === 0 ||
+    (!giglQuotes.isCalculating &&
+      giglQuotes.hasLoaded &&
+      !giglQuotes.error &&
+      selectedDomesticFee !== null);
+  const shippingFee = (selectedDomesticFee ?? 0) + foreignShipping.fee;
   const finalTotal = selectedSubtotalPrice + shippingFee;
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    if (!domesticQuoteReady || foreignShipping.isCalculating) {
+      setPaymentError(
+        "Please wait for live GIG Logistics shipping calculation to finish before placing your order.",
+      );
+      return;
+    }
+
     const isUsingSavedCard = !isGuest && activePayment && !payDirectly;
+    const resolvedLat =
+      typeof destinationLatitude === "number"
+        ? destinationLatitude
+        : (giglQuotes.receiverLatitude ?? undefined);
+    const resolvedLng =
+      typeof destinationLongitude === "number"
+        ? destinationLongitude
+        : (giglQuotes.receiverLongitude ?? undefined);
+
     const activeAddrObj =
       isGuest || useManualAddress || !activeAddress
         ? {
@@ -506,6 +718,8 @@ export default function CheckoutPage() {
             stateName: guestAddress.stateName,
             postalCode: guestAddress.postalCode || "100001",
             country: guestAddress.country || "Nigeria",
+            latitude: resolvedLat,
+            longitude: resolvedLng,
             pickupStationName:
               shippingMethod === "pickup" ? chosenStation?.name : undefined,
             pickupStationAddress:
@@ -514,6 +728,10 @@ export default function CheckoutPage() {
               shippingMethod === "pickup"
                 ? chosenStation?.serviceCentreId
                 : undefined,
+            pickupStationLatitude:
+              shippingMethod === "pickup" ? chosenStation?.latitude : undefined,
+            pickupStationLongitude:
+              shippingMethod === "pickup" ? chosenStation?.longitude : undefined,
           }
         : {
             fullName: activeAddress.fullName,
@@ -528,6 +746,8 @@ export default function CheckoutPage() {
             stateName: activeAddress.stateName,
             postalCode: activeAddress.postalCode,
             country: activeAddress.country,
+            latitude: resolvedLat,
+            longitude: resolvedLng,
             pickupStationName:
               shippingMethod === "pickup" ? chosenStation?.name : undefined,
             pickupStationAddress:
@@ -536,6 +756,10 @@ export default function CheckoutPage() {
               shippingMethod === "pickup"
                 ? chosenStation?.serviceCentreId
                 : undefined,
+            pickupStationLatitude:
+              shippingMethod === "pickup" ? chosenStation?.latitude : undefined,
+            pickupStationLongitude:
+              shippingMethod === "pickup" ? chosenStation?.longitude : undefined,
           };
 
     if (selectedCart.length === 0) return;
@@ -607,6 +831,27 @@ export default function CheckoutPage() {
       });
 
       // 2. Create the unpaid order records in Convex (1 order per store, linked by checkoutId)
+      const storeShippingQuotes = giglQuotes.storeQuotes.map((sq) => {
+        const fee =
+          shippingMethod === "pickup"
+            ? sq.pickupFee
+            : shippingMethod === "express"
+              ? sq.expressFee
+              : sq.doorstepFee;
+        const snapshot =
+          shippingMethod === "pickup"
+            ? sq.snapshots.pickup
+            : shippingMethod === "express"
+              ? sq.snapshots.express
+              : sq.snapshots.doorstep;
+        return {
+          storeKey: sq.storeKey,
+          storeId: sq.storeId ? (sq.storeId as any) : undefined,
+          shippingFee: fee ?? 0,
+          quoteSnapshot: snapshot ?? undefined,
+        };
+      });
+
       const checkoutResult = await createCheckout({
         email: isGuest ? guestAddress.email : user?.email || undefined,
         items: orderItems,
@@ -614,6 +859,8 @@ export default function CheckoutPage() {
         shippingMethod,
         shippingFee,
         totalAmount: finalTotal,
+        storeShippingQuotes:
+          storeShippingQuotes.length > 0 ? storeShippingQuotes : undefined,
       });
 
       const { checkoutId, orderIds } = checkoutResult;
@@ -775,7 +1022,9 @@ export default function CheckoutPage() {
         !guestAddress.city ||
         !guestAddress.stateName)) ||
     (!isGuest && !useManualAddress && !activeAddress) ||
-    (!foreignOnly && shippingMethod === "pickup" && !chosenStation);
+    (!foreignOnly && shippingMethod === "pickup" && !chosenStation) ||
+    !domesticQuoteReady ||
+    foreignShipping.isCalculating;
   return (
     <main className={styles.checkoutPage}>
       {/* Header Row */}
@@ -1355,10 +1604,54 @@ export default function CheckoutPage() {
                   className={styles.shippingOptions}
                   style={{ marginTop: "1rem" }}
                 >
+                  {giglQuotes.error && (
+                    <div
+                      style={{
+                        padding: "0.75rem 0.9rem",
+                        borderRadius: "10px",
+                        background: "rgba(234, 88, 12, 0.08)",
+                        border: "1px solid rgba(234, 88, 12, 0.3)",
+                        color: "#9a3412",
+                        fontSize: "0.84rem",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "0.75rem",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div>
+                        <strong>Could not fetch live GIG Logistics rate:</strong>{" "}
+                        <span>{giglQuotes.error}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setQuoteRetryCount((c) => c + 1)}
+                        style={{
+                          padding: "0.35rem 0.85rem",
+                          borderRadius: "6px",
+                          border: "1px solid rgba(154, 52, 18, 0.35)",
+                          background: "#fff",
+                          color: "#9a3412",
+                          fontSize: "0.78rem",
+                          fontWeight: 700,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Retry Quote
+                      </button>
+                    </div>
+                  )}
+
                   {/* 1. GIGL Station Pickup */}
                   <div style={{ display: "flex", flexDirection: "column" }}>
                     <label
                       className={`${styles.shippingRadioLabel} ${shippingMethod === "pickup" ? styles.shippingRadioLabelActive : ""}`}
+                      style={
+                        giglQuotes.hasLoaded && !giglQuotes.pickupAvailable
+                          ? { opacity: 0.55, cursor: "not-allowed" }
+                          : undefined
+                      }
                     >
                       <div style={{ display: "flex", alignItems: "center" }}>
                         <input
@@ -1367,7 +1660,10 @@ export default function CheckoutPage() {
                           checked={shippingMethod === "pickup"}
                           onChange={() => setShippingMethod("pickup")}
                           className={styles.radioInput}
-                          disabled={isProcessing}
+                          disabled={
+                            isProcessing ||
+                            (giglQuotes.hasLoaded && !giglQuotes.pickupAvailable)
+                          }
                         />
                         <div>
                           <div
@@ -1390,7 +1686,13 @@ export default function CheckoutPage() {
                         </div>
                       </div>
                       <span className={styles.shippingPrice}>
-                        ₦{formatPrice(giglQuotes.pickupFee)}
+                        {giglQuotes.isCalculating
+                          ? "Calculating..."
+                          : giglQuotes.pickupFee !== null
+                            ? `₦${formatPrice(giglQuotes.pickupFee)}`
+                            : giglQuotes.hasLoaded
+                              ? "Unavailable"
+                              : "Select address"}
                       </span>
                     </label>
 
@@ -1583,6 +1885,11 @@ export default function CheckoutPage() {
                   {/* 2. Standard Home Delivery */}
                   <label
                     className={`${styles.shippingRadioLabel} ${shippingMethod === "doorstep" ? styles.shippingRadioLabelActive : ""}`}
+                    style={
+                      giglQuotes.hasLoaded && !giglQuotes.doorstepAvailable
+                        ? { opacity: 0.55, cursor: "not-allowed" }
+                        : undefined
+                    }
                   >
                     <div style={{ display: "flex", alignItems: "center" }}>
                       <input
@@ -1591,7 +1898,10 @@ export default function CheckoutPage() {
                         checked={shippingMethod === "doorstep"}
                         onChange={() => setShippingMethod("doorstep")}
                         className={styles.radioInput}
-                        disabled={isProcessing}
+                        disabled={
+                          isProcessing ||
+                          (giglQuotes.hasLoaded && !giglQuotes.doorstepAvailable)
+                        }
                       />
                       <div>
                         <span className={styles.radioLabelText}>
@@ -1604,13 +1914,24 @@ export default function CheckoutPage() {
                       </div>
                     </div>
                     <span className={styles.shippingPrice}>
-                      ₦{formatPrice(giglQuotes.doorstepFee)}
+                      {giglQuotes.isCalculating
+                        ? "Calculating..."
+                        : giglQuotes.doorstepFee !== null
+                          ? `₦${formatPrice(giglQuotes.doorstepFee)}`
+                          : giglQuotes.hasLoaded
+                            ? "Unavailable"
+                            : "Select address"}
                     </span>
                   </label>
 
                   {/* 3. Priority Express Delivery */}
                   <label
                     className={`${styles.shippingRadioLabel} ${shippingMethod === "express" ? styles.shippingRadioLabelActive : ""}`}
+                    style={
+                      giglQuotes.hasLoaded && !giglQuotes.expressAvailable
+                        ? { opacity: 0.55, cursor: "not-allowed" }
+                        : undefined
+                    }
                   >
                     <div style={{ display: "flex", alignItems: "center" }}>
                       <input
@@ -1619,7 +1940,10 @@ export default function CheckoutPage() {
                         checked={shippingMethod === "express"}
                         onChange={() => setShippingMethod("express")}
                         className={styles.radioInput}
-                        disabled={isProcessing}
+                        disabled={
+                          isProcessing ||
+                          (giglQuotes.hasLoaded && !giglQuotes.expressAvailable)
+                        }
                       />
                       <div>
                         <div
@@ -1646,9 +1970,76 @@ export default function CheckoutPage() {
                       </div>
                     </div>
                     <span className={styles.shippingPrice}>
-                      ₦{formatPrice(giglQuotes.expressFee)}
+                      {giglQuotes.isCalculating
+                        ? "Calculating..."
+                        : giglQuotes.expressFee !== null
+                          ? `₦${formatPrice(giglQuotes.expressFee)}`
+                          : giglQuotes.hasLoaded
+                            ? "Unavailable"
+                            : "Select address"}
                     </span>
                   </label>
+
+                  {/* Multi-store shipping breakdown */}
+                  {giglQuotes.storeQuotes.length > 1 && !giglQuotes.isCalculating && (
+                    <div
+                      style={{
+                        marginTop: "0.25rem",
+                        padding: "0.75rem 0.9rem",
+                        borderRadius: "10px",
+                        background: "rgba(35, 78, 64, 0.05)",
+                        border: "1px solid rgba(35, 78, 64, 0.16)",
+                        fontSize: "0.8rem",
+                      }}
+                    >
+                      <strong
+                        style={{
+                          display: "block",
+                          marginBottom: "0.4rem",
+                          color: "var(--color-palm)",
+                        }}
+                      >
+                        Shipped in {giglQuotes.storeQuotes.length} separate GIGL
+                        packages:
+                      </strong>
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "0.3rem",
+                        }}
+                      >
+                        {giglQuotes.storeQuotes.map((sq) => {
+                          const storeFee =
+                            shippingMethod === "pickup"
+                              ? sq.pickupFee
+                              : shippingMethod === "express"
+                                ? sq.expressFee
+                                : sq.doorstepFee;
+                          return (
+                            <div
+                              key={sq.storeKey}
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                gap: "0.75rem",
+                              }}
+                            >
+                              <span>
+                                {sq.storeName} ({sq.senderStation} →{" "}
+                                {sq.receiverStation}, {sq.totalWeight}kg)
+                              </span>
+                              <strong>
+                                {storeFee !== null
+                                  ? `₦${formatPrice(storeFee)}`
+                                  : "N/A"}
+                              </strong>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1921,7 +2312,11 @@ export default function CheckoutPage() {
               </div>
               <div className={styles.summaryRow}>
                 <span className={styles.summaryRowLabel}>Shipping</span>
-                {shippingFee === 0 ? (
+                {giglQuotes.isCalculating || foreignShipping.isCalculating ? (
+                  <span style={{ opacity: 0.7 }}>Calculating...</span>
+                ) : !domesticQuoteReady ? (
+                  <span style={{ opacity: 0.7 }}>Pending address</span>
+                ) : shippingFee === 0 ? (
                   <span className={styles.freeShippingTag}>FREE</span>
                 ) : (
                   <span>₦{formatPrice(shippingFee)}</span>
@@ -1930,7 +2325,9 @@ export default function CheckoutPage() {
               <div className={styles.totalRow}>
                 <span className={styles.totalLabel}>Total</span>
                 <span className={styles.totalValue}>
-                  ₦{formatPrice(finalTotal)}
+                  {giglQuotes.isCalculating || foreignShipping.isCalculating
+                    ? "Calculating..."
+                    : `₦${formatPrice(finalTotal)}`}
                 </span>
               </div>
             </div>
@@ -1942,6 +2339,8 @@ export default function CheckoutPage() {
             >
               {isProcessing ? (
                 <span className={styles.loadingSpinner} />
+              ) : giglQuotes.isCalculating || foreignShipping.isCalculating ? (
+                <span>Calculating Live Shipping...</span>
               ) : (
                 <>
                   <LockIcon />

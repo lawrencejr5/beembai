@@ -107,6 +107,8 @@ export default defineSchema({
     lga: v.optional(v.string()),
     stateName: v.optional(v.string()),
     country: v.optional(v.string()),
+    latitude: v.optional(v.number()),
+    longitude: v.optional(v.number()),
     // US Fulfillment Warehouse (Foreign Imports)
     usWarehouseAddress: v.optional(v.string()),
     usWarehouseCity: v.optional(v.string()),
@@ -164,6 +166,8 @@ export default defineSchema({
     stateName: v.string(),
     postalCode: v.string(),
     country: v.string(),
+    latitude: v.optional(v.number()),
+    longitude: v.optional(v.number()),
     isDefault: v.boolean(),
   }).index("by_userId", ["userId"]),
 
@@ -178,6 +182,7 @@ export default defineSchema({
         title: v.string(),
         price: v.number(),
         quantity: v.number(),
+        weight: v.optional(v.number()),
         color: v.optional(v.string()),
         image: v.string(),
       })
@@ -192,9 +197,13 @@ export default defineSchema({
       stateName: v.string(),
       postalCode: v.string(),
       country: v.string(),
+      latitude: v.optional(v.number()),
+      longitude: v.optional(v.number()),
       pickupStationName: v.optional(v.string()),
       pickupStationAddress: v.optional(v.string()),
       pickupStationId: v.optional(v.number()),
+      pickupStationLatitude: v.optional(v.number()),
+      pickupStationLongitude: v.optional(v.number()),
     }),
     shippingMethod: v.string(),
     shippingFee: v.number(),
@@ -218,6 +227,7 @@ export default defineSchema({
     isImportOrder: v.optional(v.boolean()),
     waybillNumber: v.optional(v.string()),
     giglStatus: v.optional(v.string()),
+    giglQuoteSnapshot: v.optional(v.any()),
     giglShipmentDetails: v.optional(v.any()),
     vendorWaybills: v.optional(
       v.array(

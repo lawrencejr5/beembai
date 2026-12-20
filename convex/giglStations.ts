@@ -107,6 +107,13 @@ export const GIGL_STATIONS: Record<string, GIGLStationInfo> = {
     latitude: 6.335,
     longitude: 5.6037,
   },
+  auchi: {
+    stationId: 8,
+    stationName: "AUCHI",
+    stateName: "EDO",
+    latitude: 7.0676,
+    longitude: 6.2636,
+  },
   delta: {
     stationId: 7,
     stationName: "ASABA",
@@ -267,6 +274,27 @@ export const GIGL_STATIONS: Record<string, GIGLStationInfo> = {
     stateName: "OSUN",
     latitude: 7.7827,
     longitude: 4.5418,
+  },
+  ife: {
+    stationId: 15,
+    stationName: "IFE",
+    stateName: "OSUN",
+    latitude: 7.4905,
+    longitude: 4.5521,
+  },
+  "ile-ife": {
+    stationId: 15,
+    stationName: "IFE",
+    stateName: "OSUN",
+    latitude: 7.4905,
+    longitude: 4.5521,
+  },
+  ogbomosho: {
+    stationId: 281,
+    stationName: "OGBOMOSHO",
+    stateName: "OSUN",
+    latitude: 8.1337,
+    longitude: 4.2401,
   },
   plateau: {
     stationId: 18,
@@ -509,20 +537,37 @@ export function findGIGLStation(stateOrCity?: string): GIGLStationInfo | null {
     return null;
   }
 
-  const clean = stateOrCity.toLowerCase().trim();
+  const clean = stateOrCity
+    .toLowerCase()
+    .replace(/\bstate\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!clean) {
     return null;
   }
 
-  // Exact match
+  // 1. Exact match
   if (GIGL_STATIONS[clean]) {
     return GIGL_STATIONS[clean];
   }
 
-  // Partial match
+  // 2. Word-boundary match (e.g., "Asaba, Delta" -> "asaba")
+  const words = clean.split(/[\s,/-]+/).filter((w) => w.length >= 3);
   for (const [key, station] of Object.entries(GIGL_STATIONS)) {
-    if (clean.includes(key) || key.includes(clean)) {
+    if (clean.includes(key)) {
       return station;
+    }
+    if (words.some((w) => key === w)) {
+      return station;
+    }
+  }
+
+  // 3. Conservative reverse substring match (only for >= 3 chars so "a" never matches "lagos")
+  if (clean.length >= 3) {
+    for (const [key, station] of Object.entries(GIGL_STATIONS)) {
+      if (key.includes(clean)) {
+        return station;
+      }
     }
   }
 
@@ -534,4 +579,71 @@ export function findGIGLStation(stateOrCity?: string): GIGLStationInfo | null {
  */
 export function resolveGIGLStation(stateOrCity?: string): GIGLStationInfo {
   return findGIGLStation(stateOrCity) ?? GIGL_STATIONS["lagos"];
+}
+
+/**
+ * Resolves a station preferring city first (e.g. Warri vs Asaba in Delta, Umuahia vs Aba in Abia),
+ * then falling back to stateName, then Lagos.
+ */
+export function resolveGIGLStationFromParts(
+  city?: string | null,
+  stateName?: string | null,
+): GIGLStationInfo {
+  return (
+    (city ? findGIGLStation(city) : null) ??
+    (stateName ? findGIGLStation(stateName) : null) ??
+    GIGL_STATIONS["lagos"]
+  );
+}
+
+const WEIGHT_CLASS_DEFAULTS_KG: Record<string, number> = {
+  small: 0.3,
+  medium: 1.0,
+  heavy: 5.0,
+  bulky: 15.0,
+};
+
+/**
+ * Parses a product weight (number or string like "800g", "1.5 kg", "2 lbs") into kilograms.
+ * Falls back to weightClass default and finally 0.5 kg.
+ */
+export function parseWeightKg(
+  raw?: string | number | null,
+  weightClass?: string | null,
+): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.max(0.1, Number(raw.toFixed(2)));
+  }
+
+  if (typeof raw === "string") {
+    const str = raw.toLowerCase().trim();
+    const match = str.match(/(\d+(?:\.\d+)?)/);
+    if (match) {
+      let val = parseFloat(match[1]);
+      if (Number.isFinite(val) && val > 0) {
+        if (/(?:^|\d|\s)(mg|milligram|milligrams)\b/.test(str)) {
+          val = val / 1_000_000;
+        } else if (
+          /(?:^|\d|\s)(g|gm|gms|gram|grams)\b/.test(str) &&
+          !/(?:^|\d|\s)(kg|kgs|kilogram|kilograms)\b/.test(str)
+        ) {
+          val = val / 1000;
+        } else if (/(?:^|\d|\s)(lb|lbs|pound|pounds)\b/.test(str)) {
+          val = val * 0.453592;
+        } else if (/(?:^|\d|\s)(oz|ounce|ounces)\b/.test(str)) {
+          val = val * 0.0283495;
+        }
+        return Math.max(0.1, Number(val.toFixed(2)));
+      }
+    }
+  }
+
+  if (weightClass) {
+    const cls = weightClass.toLowerCase().trim();
+    if (WEIGHT_CLASS_DEFAULTS_KG[cls]) {
+      return WEIGHT_CLASS_DEFAULTS_KG[cls];
+    }
+  }
+
+  return 0.5;
 }
