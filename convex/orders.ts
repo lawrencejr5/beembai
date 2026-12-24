@@ -710,6 +710,12 @@ export const updateOrderShippingStatus = mutation({
     const order = await ctx.db.get(args.orderId);
     if (!order) throw new Error("Order not found");
 
+    if (args.status === "cancelled") {
+      throw new Error(
+        "Use the dedicated Cancel Order action to cancel and refund this order.",
+      );
+    }
+
     const defaultMessages = {
       processing: "Order is being packaged and prepared for shipping.",
       shipped: "Order has been dispatched and is on its way to you.",
@@ -943,6 +949,14 @@ export const getSellerOrderById = query({
         waybillNumber: order.waybillNumber,
         giglStatus: order.giglStatus,
         giglShipmentDetails: order.giglShipmentDetails,
+        refundStatus: order.refundStatus,
+        refundAmount: order.refundAmount,
+        refundReason: order.refundReason,
+        paystackRefundId: order.paystackRefundId,
+        refundError: order.refundError,
+        refundedAt: order.refundedAt,
+        cancelledBy: order.cancelledBy,
+        cancelledAt: order.cancelledAt,
         createdAt: order.createdAt,
         storeId: order.storeId,
       };

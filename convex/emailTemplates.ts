@@ -756,6 +756,116 @@ export function storeRejectedSellerEmail(params: {
   return { subject, html, text };
 }
 
+export function orderCancelledCustomerEmail(params: {
+  customerName: string;
+  storeName: string;
+  shortRef: string;
+  reason: string;
+  refundOutcome: "none" | "processed" | "pending" | "failed";
+  refundAmount: number;
+  items: EmailOrderItem[];
+  ordersUrl: string;
+}): EmailTemplate {
+  const subject =
+    params.refundOutcome === "none"
+      ? `Order #${params.shortRef} Cancelled — Beembai`
+      : `Order #${params.shortRef} Cancelled & Refund Initiated — Beembai`;
+
+  const refundCallout =
+    params.refundOutcome === "processed"
+      ? renderCallout(
+          "Refund Processed",
+          `A refund of ${formatNaira(params.refundAmount)} has been processed via Paystack. Depending on your bank, it may take 1–7 business days to reflect.`,
+          "success",
+        )
+      : params.refundOutcome === "pending"
+        ? renderCallout(
+            "Refund Initiated",
+            `A refund of ${formatNaira(params.refundAmount)} has been initiated via Paystack and is currently processing. It typically reflects within 1–7 business days.`,
+            "palm",
+          )
+        : params.refundOutcome === "failed"
+          ? renderCallout(
+              "Refund Pending Support",
+              `Your order has been cancelled. Our support team has been alerted to complete your ${formatNaira(params.refundAmount)} Paystack refund shortly.`,
+              "warning",
+            )
+          : "";
+
+  const html = renderEmailLayout({
+    preheader: `Order #${params.shortRef} from ${params.storeName} was cancelled.`,
+    badge: "Order Cancelled",
+    badgeTone: "error",
+    title: `Order #${params.shortRef} has been cancelled`,
+    intro: `Hi ${params.customerName}, your order from ${params.storeName} has been cancelled.`,
+    bodyHtml: `${renderKeyValueRows([
+      { label: "Order Reference", value: `#${params.shortRef}`, bold: true },
+      { label: "Store", value: params.storeName },
+      { label: "Reason", value: params.reason },
+      ...(params.refundAmount > 0
+        ? [{ label: "Refund Amount", value: formatNaira(params.refundAmount), bold: true }]
+        : []),
+    ])}${refundCallout}
+    <div style="font-size:13px;font-weight:700;color:${COLORS.papyrus};margin:16px 0 4px 0;">Cancelled Items</div>
+    ${renderItemsTable(params.items)}`,
+    ctaLabel: "View Your Orders",
+    ctaUrl: params.ordersUrl,
+  });
+
+  const text = `Order #${params.shortRef} Cancelled\nHi ${params.customerName}, your order from ${params.storeName} was cancelled.\nReason: ${params.reason}${
+    params.refundAmount > 0
+      ? `\nRefund Amount: ${formatNaira(params.refundAmount)} (${params.refundOutcome})`
+      : ""
+  }\n\nView orders: ${params.ordersUrl}`;
+  return { subject, html, text };
+}
+
+export function orderCancelledAdminAlertEmail(params: {
+  storeName: string;
+  shortRef: string;
+  buyerName: string;
+  cancelledBy: string;
+  reason: string;
+  refundOutcome: "none" | "processed" | "pending" | "failed";
+  refundAmount: number;
+  errorMessage?: string;
+  orderUrl: string;
+}): EmailTemplate {
+  const isFailed = params.refundOutcome === "failed";
+  const subject = isFailed
+    ? `[URGENT] Refund Failed on Cancelled Order #${params.shortRef} — Beembai`
+    : `Order #${params.shortRef} Cancelled & Refunded (${params.refundOutcome}) — Beembai`;
+
+  const html = renderEmailLayout({
+    preheader: `Order #${params.shortRef} cancelled by ${params.cancelledBy}.`,
+    badge: isFailed ? "Refund Failed" : "Order Cancelled",
+    badgeTone: isFailed ? "error" : "warning",
+    title: isFailed
+      ? `Paystack refund failed for #${params.shortRef}`
+      : `Order #${params.shortRef} cancelled`,
+    intro: `Order #${params.shortRef} (${params.storeName}) was cancelled by ${params.cancelledBy}.`,
+    bodyHtml: `${renderKeyValueRows([
+      { label: "Order Reference", value: `#${params.shortRef}`, bold: true },
+      { label: "Store", value: params.storeName },
+      { label: "Customer", value: params.buyerName },
+      { label: "Reason", value: params.reason },
+      { label: "Refund Status", value: params.refundOutcome.toUpperCase() },
+      { label: "Refund Amount", value: formatNaira(params.refundAmount), bold: true },
+    ])}${
+      isFailed && params.errorMessage
+        ? renderCallout("Paystack Error — Action Required", params.errorMessage, "error")
+        : ""
+    }`,
+    ctaLabel: isFailed ? "Retry Refund in Dashboard" : "View Order",
+    ctaUrl: params.orderUrl,
+  });
+
+  const text = `Order #${params.shortRef} cancelled by ${params.cancelledBy}.\nStore: ${params.storeName}\nReason: ${params.reason}\nRefund: ${formatNaira(params.refundAmount)} (${params.refundOutcome})${
+    params.errorMessage ? `\nError: ${params.errorMessage}` : ""
+  }\n\nManage order: ${params.orderUrl}`;
+  return { subject, html, text };
+}
+
 export function storeVerificationSubmittedAdminEmail(params: {
   storeName: string;
   taxId: string;

@@ -212,7 +212,14 @@ export default defineSchema({
     shippingMethod: v.string(),
     shippingFee: v.number(),
     totalAmount: v.number(),
-    paymentStatus: v.union(v.literal("unpaid"), v.literal("paid"), v.literal("failed")),
+    paymentStatus: v.union(
+      v.literal("unpaid"),
+      v.literal("paid"),
+      v.literal("failed"),
+      v.literal("refund_pending"),
+      v.literal("refunded"),
+      v.literal("refund_failed")
+    ),
     status: v.union(
       v.literal("placed"),
       v.literal("processing"),
@@ -267,6 +274,27 @@ export default defineSchema({
     totalCheckoutAmount: v.optional(v.number()),
     isWalletCredited: v.optional(v.boolean()),
     isFundsReleased: v.optional(v.boolean()),
+    refundStatus: v.optional(
+      v.union(
+        v.literal("none"),
+        v.literal("pending"),
+        v.literal("processed"),
+        v.literal("failed")
+      )
+    ),
+    refundAmount: v.optional(v.number()),
+    refundReason: v.optional(v.string()),
+    paystackRefundId: v.optional(v.string()),
+    refundError: v.optional(v.string()),
+    refundedAt: v.optional(v.number()),
+    cancelledBy: v.optional(
+      v.union(
+        v.literal("seller"),
+        v.literal("admin"),
+        v.literal("beembai_manager")
+      )
+    ),
+    cancelledAt: v.optional(v.number()),
     createdAt: v.number(),
   })
     .index("by_userId", ["userId"])

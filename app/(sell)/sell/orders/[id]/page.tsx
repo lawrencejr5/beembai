@@ -6,6 +6,7 @@ import { useRouter, useParams } from "next/navigation";
 import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
+import CancelOrderModal from "@/app/components/CancelOrderModal";
 import styles from "../../seller.module.css";
 
 // Formatter Helpers
@@ -67,6 +68,10 @@ export default function SellerOrderDetailPage() {
   const [isTracking, setIsTracking] = useState(false);
   const [showTracking, setShowTracking] = useState(false);
   const [copiedWaybill, setCopiedWaybill] = useState(false);
+
+  // Cancel & Refund modal state
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [cancelNotice, setCancelNotice] = useState<string | null>(null);
 
   // Auto-advance status from placed to processing when viewed by merchant
   useEffect(() => {
@@ -206,6 +211,11 @@ export default function SellerOrderDetailPage() {
     !order.waybillNumber &&
     order.status !== "cancelled";
   const hasWaybill = !!order.waybillNumber;
+  const canSellerCancel =
+    order.status !== "cancelled" &&
+    order.status !== "shipped" &&
+    order.status !== "delivered" &&
+    !hasWaybill;
 
   return (
     <div className={styles.sellerContent}>
@@ -232,7 +242,94 @@ export default function SellerOrderDetailPage() {
             {order.address?.fullName || "Shopper"}
           </p>
         </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span className={`${styles.badge} ${styles[order.paymentStatus]}`}>
+            {order.paymentStatus.replace("_", " ")}
+          </span>
+          <span className={`${styles.badge} ${styles[order.status]}`}>
+            {order.status}
+          </span>
+          {canSellerCancel && (
+            <button
+              type="button"
+              onClick={() => setShowCancelModal(true)}
+              style={{
+                padding: "8px 16px",
+                borderRadius: 8,
+                border: "1px solid #fca5a5",
+                backgroundColor: "#dc2626",
+                color: "#ffffff",
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              Cancel Order
+            </button>
+          )}
+        </div>
       </div>
+
+      {cancelNotice && (
+        <div
+          style={{
+            marginBottom: 16,
+            padding: "12px 16px",
+            borderRadius: 10,
+            backgroundColor: "#f0fdf4",
+            border: "1px solid #86efac",
+            color: "#166534",
+            fontSize: 13,
+            fontWeight: 600,
+          }}
+        >
+          ✅ {cancelNotice}
+        </div>
+      )}
+
+      {order.status === "cancelled" && (
+        <div
+          className={styles.sellerCard}
+          style={{ marginBottom: 20, borderColor: "#fca5a5", backgroundColor: "#fef2f2" }}
+        >
+          <div className={styles.sellerCardBody}>
+            <div style={{ fontWeight: 800, fontSize: 14, color: "#991b1b", marginBottom: 6 }}>
+              ❌ Order Cancelled
+              {(order as any).refundStatus && (order as any).refundStatus !== "none"
+                ? ` · Refund ${(order as any).refundStatus.toUpperCase()}`
+                : ""}
+            </div>
+            {(order as any).refundReason && (
+              <p style={{ margin: "0 0 6px", fontSize: 13, color: "#7f1d1d" }}>
+                <strong>Reason:</strong> {(order as any).refundReason}
+              </p>
+            )}
+            {(order as any).refundAmount > 0 && (
+              <p style={{ margin: 0, fontSize: 13, color: "#7f1d1d" }}>
+                <strong>Refund Amount:</strong> {formatCurrency((order as any).refundAmount)}
+                {(order as any).paystackRefundId
+                  ? ` (Paystack Ref: ${(order as any).paystackRefundId})`
+                  : ""}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      <CancelOrderModal
+        isOpen={showCancelModal}
+        onClose={() => setShowCancelModal(false)}
+        orderId={orderId}
+        actorRole="seller"
+        orderRef={order._id.slice(-8).toUpperCase()}
+        isPaid={order.paymentStatus === "paid"}
+        totalAmount={order.totalAmount}
+        itemsSubtotal={order.sellerSubtotal}
+        shippingFee={order.shippingFee ?? 0}
+        hasWaybill={hasWaybill}
+        onSuccess={(msg) => setCancelNotice(msg)}
+      />
 
       {/* ── GIG Logistics Dispatch Card ── */}
       <div

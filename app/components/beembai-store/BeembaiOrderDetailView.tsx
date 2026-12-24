@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
+import CancelOrderModal from "@/app/components/CancelOrderModal";
 import styles from "@/app/(admin)/admin/admin.module.css";
 import Link from "next/link";
 
@@ -43,6 +44,7 @@ export default function BeembaiOrderDetailView({
   const order = useQuery(api.beembaiStore.getBeembaiOrderById, { orderId });
   const store = useQuery(api.beembaiStore.getBeembaiStore);
   const updateStatus = useMutation(api.beembaiStore.updateBeembaiOrderStatus);
+  const retryRefund = useAction(api.refunds.retryRefundOrder);
   const createShipment = useAction(api.gigl.createShipmentForOrder);
   const trackShipment = useAction(api.gigl.trackShipment);
 
@@ -50,6 +52,9 @@ export default function BeembaiOrderDetailView({
   const [customMessage, setCustomMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [refundNotice, setRefundNotice] = useState<string | null>(null);
+  const [isRetryingRefund, setIsRetryingRefund] = useState(false);
 
   // GIGL Dispatch state
   const [isDispatching, setIsDispatching] = useState(false);
@@ -139,7 +144,19 @@ export default function BeembaiOrderDetailView({
     });
   };
 
-  const statusOptions: OrderStatus[] = ["placed", "processing", "shipped", "delivered", "cancelled"];
+  const handleRetryRefund = async () => {
+    setIsRetryingRefund(true);
+    try {
+      const res = await retryRefund({ orderId });
+      setRefundNotice(res.message);
+    } catch (err: any) {
+      setRefundNotice(err?.message || "Failed to retry refund.");
+    } finally {
+      setIsRetryingRefund(false);
+    }
+  };
+
+  const statusOptions: OrderStatus[] = ["placed", "processing", "shipped", "delivered"];
   const isImport = Boolean(order.isImportOrder);
   const hasUsWarehouse = Boolean(
     store?.usWarehouseAddress &&
@@ -166,13 +183,102 @@ export default function BeembaiOrderDetailView({
           <p className={styles.pageSubtitle}>{formatDate(order.createdAt)}</p>
         </div>
         <div className={styles.flexRow}>
-          <span className={`${styles.badge} ${styles[order.paymentStatus]}`}>{order.paymentStatus}</span>
+          <span className={`${styles.badge} ${styles[order.paymentStatus]}`}>{order.paymentStatus.replace("_", " ")}</span>
           <span className={`${styles.badge} ${styles[order.status]}`}>{order.status}</span>
-          <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={() => setShowUpdate(!showUpdate)} id="update-import-status-btn">
-            Update Status
-          </button>
+          {order.status !== "cancelled" && (
+            <>
+              <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={() => setShowUpdate(!showUpdate)} id="update-import-status-btn">
+                Update Status
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCancelModal(true)}
+                id="cancel-import-order-btn"
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: 8,
+                  border: "none",
+                  backgroundColor: "#dc2626",
+                  color: "#ffffff",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel Order
+              </button>
+            </>
+          )}
+          {order.status === "cancelled" && (order as any).refundStatus === "failed" && (
+            <button
+              type="button"
+              onClick={handleRetryRefund}
+              disabled={isRetryingRefund}
+              style={{
+                padding: "8px 14px",
+                borderRadius: 8,
+                border: "none",
+                backgroundColor: "#d97706",
+                color: "#ffffff",
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              {isRetryingRefund ? "Retrying…" : "Retry Paystack Refund"}
+            </button>
+          )}
         </div>
       </div>
+
+      {refundNotice && (
+        <div style={{ marginBottom: 16, padding: "12px 16px", borderRadius: 10, background: "#f0fdf4", border: "1px solid #86efac", color: "#166534", fontSize: 13, fontWeight: 600 }}>
+          {refundNotice}
+        </div>
+      )}
+
+      {order.status === "cancelled" && (
+        <div className={styles.adminCard} style={{ marginBottom: 20, background: "#fef2f2", border: "1px solid #fca5a5" }}>
+          <div className={styles.adminCardBody}>
+            <div style={{ fontWeight: 800, fontSize: 14, color: "#991b1b", marginBottom: 4 }}>
+              ❌ Order Cancelled
+              {(order as any).refundStatus && (order as any).refundStatus !== "none"
+                ? ` · Paystack Refund ${(order as any).refundStatus.toUpperCase()}`
+                : ""}
+            </div>
+            {(order as any).refundReason && (
+              <div style={{ fontSize: 13, color: "#7f1d1d", marginBottom: 4 }}>
+                <strong>Reason:</strong> {(order as any).refundReason}
+              </div>
+            )}
+            {(order as any).refundAmount > 0 && (
+              <div style={{ fontSize: 13, color: "#7f1d1d" }}>
+                <strong>Refund Amount:</strong> {formatCurrency((order as any).refundAmount)}
+                {(order as any).paystackRefundId ? ` (Refund ID: ${(order as any).paystackRefundId})` : ""}
+              </div>
+            )}
+            {(order as any).refundError && (
+              <div style={{ fontSize: 12.5, color: "#b91c1c", marginTop: 6 }}>
+                ⚠️ Error: {(order as any).refundError}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <CancelOrderModal
+        isOpen={showCancelModal}
+        onClose={() => setShowCancelModal(false)}
+        orderId={orderId}
+        actorRole="beembai_manager"
+        orderRef={order._id.slice(-8).toUpperCase()}
+        isPaid={order.paymentStatus === "paid"}
+        totalAmount={order.totalAmount}
+        itemsSubtotal={order.beembaiSubtotal ?? order.items.reduce((s: number, i: any) => s + i.price * i.quantity, 0)}
+        shippingFee={order.shippingFee ?? 0}
+        hasWaybill={hasWaybill}
+        onSuccess={(msg) => setRefundNotice(msg)}
+      />
 
       {/* ── GIG Logistics Dispatch Card ── */}
       <div className={styles.adminCard} style={{ marginBottom: 20, borderColor: hasWaybill ? "#4ade80" : canDispatch ? "#d4a72c" : undefined }}>

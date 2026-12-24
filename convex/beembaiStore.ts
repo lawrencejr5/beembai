@@ -342,6 +342,12 @@ export const updateBeembaiOrderStatus = mutation({
     const order = await ctx.db.get(args.orderId);
     if (!order) throw new Error("Order not found");
 
+    if (args.status === "cancelled") {
+      throw new Error(
+        "Use the dedicated Cancel Order action to cancel and refund this order.",
+      );
+    }
+
     const store = await ctx.db
       .query("stores")
       .withIndex("by_slug", (q) => q.eq("slug", BEEMBAI_STORE_SLUG))

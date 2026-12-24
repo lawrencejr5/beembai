@@ -653,6 +653,12 @@ export const adminUpdateOrderStatus = mutation({
     const order = await ctx.db.get(args.orderId);
     if (!order) throw new Error("Order not found");
 
+    if (args.status === "cancelled") {
+      throw new Error(
+        "Use the dedicated Cancel Order action to cancel and refund this order.",
+      );
+    }
+
     const defaultMessages: Record<string, string> = {
       placed: "Order placed successfully.",
       processing: "Order is being processed by the admin.",

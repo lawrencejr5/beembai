@@ -307,6 +307,82 @@ export const releaseOrderFundsInternal = internalMutation({
 });
 
 /**
+ * Reverse an order's wallet credit when the order is cancelled and refunded.
+ * Idempotent: will never reverse the same order twice.
+ */
+export const reverseOrderCreditOnCancelInternal = internalMutation({
+  args: {
+    storeId: v.id("stores"),
+    orderId: v.id("orders"),
+    amount: v.number(),
+    reason: v.string(),
+  },
+  handler: async (ctx, args) => {
+    if (args.amount <= 0) return { reversed: false };
+
+    const order = await ctx.db.get(args.orderId);
+    if (!order || !order.isWalletCredited) {
+      return { reversed: false };
+    }
+
+    // Idempotency guard: skip if refund transaction already recorded for this order
+    const existingRefundTx = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_orderId", (q) => q.eq("orderId", args.orderId))
+      .filter((q) => q.eq(q.field("type"), "refund"))
+      .first();
+
+    if (existingRefundTx) {
+      return { reversed: false };
+    }
+
+    const wallet = await ensureStoreWallet(ctx, args.storeId);
+    const now = Date.now();
+    const orderRef = order.checkoutId
+      ? order.checkoutId.slice(-8).toUpperCase()
+      : args.orderId.slice(-6).toUpperCase();
+
+    const newBalance = Math.max(0, wallet.balance - args.amount);
+    const newAvailableBalance = order.isFundsReleased
+      ? Math.max(0, wallet.availableBalance - args.amount)
+      : wallet.availableBalance;
+
+    await ctx.db.patch(wallet._id, {
+      balance: newBalance,
+      availableBalance: newAvailableBalance,
+      updatedAt: now,
+    });
+
+    // Mark original order_credit transaction as reversed
+    const existingCreditTx = await ctx.db
+      .query("walletTransactions")
+      .withIndex("by_orderId", (q) => q.eq("orderId", args.orderId))
+      .filter((q) => q.eq(q.field("type"), "order_credit"))
+      .first();
+
+    if (existingCreditTx) {
+      await ctx.db.patch(existingCreditTx._id, {
+        status: "reversed",
+        description: `${existingCreditTx.description} (Reversed on cancellation)`,
+      });
+    }
+
+    await ctx.db.insert("walletTransactions", {
+      walletId: wallet._id,
+      storeId: args.storeId,
+      amount: args.amount,
+      type: "refund",
+      status: "completed",
+      orderId: args.orderId,
+      description: `Order #${orderRef} cancelled & refunded: ${args.reason}`,
+      createdAt: now,
+    });
+
+    return { reversed: true };
+  },
+});
+
+/**
  * Atomically lock funds for a withdrawal attempt.
  */
 export const lockFundsForWithdrawalInternal = internalMutation({

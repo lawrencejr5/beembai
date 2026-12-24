@@ -27,6 +27,7 @@ import type * as orders from "../orders.js";
 import type * as paystackActions from "../paystackActions.js";
 import type * as paystackBilling from "../paystackBilling.js";
 import type * as products from "../products.js";
+import type * as refunds from "../refunds.js";
 import type * as reviews from "../reviews.js";
 import type * as seed from "../seed.js";
 import type * as shipments from "../shipments.js";
@@ -60,6 +61,7 @@ declare const fullApi: ApiFromModules<{
   paystackActions: typeof paystackActions;
   paystackBilling: typeof paystackBilling;
   products: typeof products;
+  refunds: typeof refunds;
   reviews: typeof reviews;
   seed: typeof seed;
   shipments: typeof shipments;

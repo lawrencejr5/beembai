@@ -25,6 +25,8 @@ import {
   customerPaymentFailedEmail,
   escrowReleasedSellerEmail,
   newReviewSellerEmail,
+  orderCancelledAdminAlertEmail,
+  orderCancelledCustomerEmail,
   orderStatusUpdatedCustomerEmail,
   orderStatusUpdatedSellerEmail,
   productApprovedSellerEmail,
@@ -1271,6 +1273,107 @@ export const sendOrderStatusUpdateEmails = internalAction({
         to: getAdminRecipients(data.adminEmails),
         ...adminTpl,
         eventType: "seller_order_cancelled_admin",
+        referenceId: String(data.orderId),
+      });
+    }
+
+    await deliverBatchEmails(ctx, jobs);
+    return null;
+  },
+});
+
+export const sendOrderCancelledAndRefundedEmails = internalAction({
+  args: {
+    orderId: v.id("orders"),
+    storeId: v.optional(v.id("stores")),
+    refundOutcome: v.union(
+      v.literal("none"),
+      v.literal("processed"),
+      v.literal("pending"),
+      v.literal("failed"),
+    ),
+    refundAmount: v.number(),
+    reason: v.string(),
+    cancelledBy: v.union(
+      v.literal("seller"),
+      v.literal("admin"),
+      v.literal("beembai_manager"),
+    ),
+    errorMessage: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<null> => {
+    const data: SingleOrderEmailData = await ctx.runQuery(
+      internal.emails.getSingleOrderEmailDataInternal,
+      { orderId: args.orderId, storeId: args.storeId },
+    );
+    if (!data) return null;
+
+    const shortRef = shortOrderRef(String(data.orderId), data.checkoutId);
+    const storeName = data.store?.name ?? "Beembai Official";
+    const isBeembaiOfficial =
+      !data.storeId || Boolean(data.store?.isBeembaiOfficial);
+    const jobs: EmailJob[] = [];
+
+    if (data.buyerEmail) {
+      const customerTpl = orderCancelledCustomerEmail({
+        customerName: data.buyerName,
+        storeName,
+        shortRef,
+        reason: args.reason,
+        refundOutcome: args.refundOutcome,
+        refundAmount: args.refundAmount,
+        items: data.items,
+        ordersUrl: buildAppUrl("/orders"),
+      });
+      jobs.push({
+        alias: "orders",
+        to: [data.buyerEmail],
+        ...customerTpl,
+        eventType: "order_cancelled_refund_customer",
+        referenceId: String(data.orderId),
+      });
+    }
+
+    if (args.cancelledBy !== "seller" && !isBeembaiOfficial && data.store) {
+      const sellerTpl = orderStatusUpdatedSellerEmail({
+        storeName: data.store.name,
+        shortRef,
+        status: "cancelled",
+        message: `Order cancelled by ${args.cancelledBy === "beembai_manager" ? "Beembai team" : "admin"}. Reason: ${args.reason}`,
+        orderUrl: buildAppUrl(`/sell/orders/${data.orderId}`),
+      });
+      jobs.push({
+        alias: "sellers",
+        to: getSellerRecipients(data.store),
+        ...sellerTpl,
+        eventType: "order_cancelled_seller",
+        referenceId: String(data.orderId),
+      });
+    }
+
+    if (args.refundAmount > 0 || args.refundOutcome === "failed") {
+      const adminUrl = data.isImportOrder
+        ? buildAppUrl(`/admin/beembai/orders/${data.orderId}`)
+        : buildAppUrl(`/admin/orders/${data.orderId}`);
+      const adminTpl = orderCancelledAdminAlertEmail({
+        storeName,
+        shortRef,
+        buyerName: data.buyerName,
+        cancelledBy: args.cancelledBy,
+        reason: args.reason,
+        refundOutcome: args.refundOutcome,
+        refundAmount: args.refundAmount,
+        errorMessage: args.errorMessage,
+        orderUrl: adminUrl,
+      });
+      jobs.push({
+        alias: "admin",
+        to: getAdminRecipients(data.adminEmails),
+        ...adminTpl,
+        eventType:
+          args.refundOutcome === "failed"
+            ? "order_refund_failed_admin"
+            : "order_cancelled_refund_admin",
         referenceId: String(data.orderId),
       });
     }

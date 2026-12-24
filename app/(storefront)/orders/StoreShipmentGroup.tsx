@@ -229,6 +229,33 @@ export default function StoreShipmentGroup({
       {/* Per-store roadmap if passed */}
       {roadmap && <div>{roadmap}</div>}
 
+      {/* Refund Status Banner for Buyer */}
+      {group.status === "cancelled" && (group as any).refundAmount > 0 && (
+        <div
+          style={{
+            padding: "10px 14px",
+            borderRadius: 10,
+            backgroundColor: "#fef2f2",
+            border: "1px solid #fecaca",
+            fontSize: "0.82rem",
+            color: "#991b1b",
+            lineHeight: 1.45,
+          }}
+        >
+          <strong>
+            Refund{" "}
+            {(group as any).refundStatus === "processed"
+              ? "Processed"
+              : (group as any).refundStatus === "failed"
+                ? "Pending Support"
+                : "Initiated"}
+            :
+          </strong>{" "}
+          ₦{formatPrice((group as any).refundAmount)}
+          {(group as any).refundReason ? ` · Reason: ${(group as any).refundReason}` : ""}
+        </div>
+      )}
+
       {/* Items List (if items provided and not rendered by parent) */}
       {group.items && group.items.length > 0 && (
         <div className={styles.itemsList}>
