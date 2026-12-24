@@ -828,7 +828,14 @@ export default function Home() {
                   <p className={styles.advertSubtitle}>{slide.subtitle}</p>
 
                   <div className={styles.advertActions}>
-                    <span className={styles.advertCtaBtn}>{slide.ctaText}</span>
+                    <span className={styles.advertCtaBtn}>
+                      <span className={styles.advertCtaTextDesktop}>
+                        {slide.ctaText}
+                      </span>
+                      <span className={styles.advertCtaTextMobile}>
+                        Shop Now
+                      </span>
+                    </span>
                     {slide.price && (
                       <div className={styles.advertPriceBadge}>
                         <span className={styles.advertCurrentPrice}>
