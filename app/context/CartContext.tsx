@@ -15,8 +15,22 @@ import { api } from "@/convex/_generated/api";
 export interface CartItem {
   product: Product;
   selectedColor?: string;
+  selectedSize?: string;
+  selectedOptions?: string;
   quantity: number;
 }
+
+export const getCartItemKey = (
+  productId: string,
+  selectedColor?: string,
+  selectedSize?: string,
+  selectedOptions?: string,
+): string => {
+  return `${productId}::${selectedColor || "default"}::${selectedSize || "default"}::${selectedOptions || "default"}`;
+};
+
+const sameOption = (a?: string, b?: string) =>
+  (a || undefined) === (b || undefined);
 
 export interface CartContextType {
   cart: CartItem[];
@@ -24,22 +38,33 @@ export interface CartContextType {
     product: Product,
     quantity?: number,
     selectedColor?: string,
+    selectedSize?: string,
+    selectedOptions?: string,
   ) => Promise<any> | void;
   removeFromCart: (
     productId: string,
     selectedColor?: string,
+    selectedSize?: string,
+    selectedOptions?: string,
   ) => Promise<any> | void;
   updateQuantity: (
     productId: string,
     quantity: number,
     selectedColor?: string,
+    selectedSize?: string,
+    selectedOptions?: string,
   ) => Promise<any> | void;
   clearCart: () => void;
   totalItemsCount: number;
   subtotalPrice: number;
   cartBounce: boolean;
   selectedItemKeys: Record<string, boolean>;
-  toggleSelectItem: (productId: string, selectedColor?: string) => void;
+  toggleSelectItem: (
+    productId: string,
+    selectedColor?: string,
+    selectedSize?: string,
+    selectedOptions?: string,
+  ) => void;
   setSelectedAll: (selected: boolean) => void;
   clearSelectedCart: () => void;
   selectedCart: CartItem[];
@@ -161,6 +186,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
                 return {
                   productId: convexProductId as any,
                   selectedColor: item.selectedColor,
+                  selectedSize: item.selectedSize,
+                  selectedOptions: item.selectedOptions,
                   quantity: item.quantity,
                 };
               })
@@ -212,6 +239,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
               categorySlug: dbProd.categorySlug,
               categoryName: dbProd.categoryName,
               colors: dbProd.colors,
+              sizes: dbProd.sizes,
               description: dbProd.description,
               tag: dbProd.tag,
               stock: dbProd.stock,
@@ -230,6 +258,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
         return {
           product,
           selectedColor: item.selectedColor,
+          selectedSize: item.selectedSize,
+          selectedOptions: item.selectedOptions,
           quantity: item.quantity,
         };
       })
@@ -252,14 +282,24 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
 
       // Keep track of active item keys
       const activeKeys = new Set(
-        activeCart.map(
-          (item) => `${item.product.id}-${item.selectedColor || "default"}`,
+        activeCart.map((item) =>
+          getCartItemKey(
+            item.product.id,
+            item.selectedColor,
+            item.selectedSize,
+            item.selectedOptions,
+          ),
         ),
       );
 
       // 1. Initialize newly added items as selected (true)
       for (const item of activeCart) {
-        const key = `${item.product.id}-${item.selectedColor || "default"}`;
+        const key = getCartItemKey(
+          item.product.id,
+          item.selectedColor,
+          item.selectedSize,
+          item.selectedOptions,
+        );
         if (nextKeys[key] === undefined) {
           nextKeys[key] = true;
           updated = true;
@@ -278,8 +318,18 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, [activeCart]);
 
-  const toggleSelectItem = (productId: string, selectedColor?: string) => {
-    const key = `${productId}-${selectedColor || "default"}`;
+  const toggleSelectItem = (
+    productId: string,
+    selectedColor?: string,
+    selectedSize?: string,
+    selectedOptions?: string,
+  ) => {
+    const key = getCartItemKey(
+      productId,
+      selectedColor,
+      selectedSize,
+      selectedOptions,
+    );
     setSelectedItemKeys((prev) => ({
       ...prev,
       [key]: !prev[key],
@@ -299,7 +349,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
   const clearSelectedCart = () => {
     // Collect all selected items
     const selectedItems = activeCart.filter((item) => {
-      const key = `${item.product.id}-${item.selectedColor || "default"}`;
+      const key = getCartItemKey(
+        item.product.id,
+        item.selectedColor,
+        item.selectedSize,
+        item.selectedOptions,
+      );
       return selectedItemKeys[key] === true;
     });
 
@@ -310,6 +365,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
           void removeDbCart({
             productId: convexProductId as any,
             selectedColor: item.selectedColor,
+            selectedSize: item.selectedSize,
+            selectedOptions: item.selectedOptions,
           });
         }
       });
@@ -317,7 +374,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
       // Clear selected items from localStorage state
       setCart((prevCart) =>
         prevCart.filter((item) => {
-          const key = `${item.product.id}-${item.selectedColor || "default"}`;
+          const key = getCartItemKey(
+            item.product.id,
+            item.selectedColor,
+            item.selectedSize,
+            item.selectedOptions,
+          );
           return selectedItemKeys[key] !== true;
         }),
       );
@@ -326,7 +388,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const selectedCart = useMemo(() => {
     return activeCart.filter((item) => {
-      const key = `${item.product.id}-${item.selectedColor || "default"}`;
+      const key = getCartItemKey(
+        item.product.id,
+        item.selectedColor,
+        item.selectedSize,
+        item.selectedOptions,
+      );
       return selectedItemKeys[key] === true;
     });
   }, [activeCart, selectedItemKeys]);
@@ -346,11 +413,18 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
     product: Product,
     quantity: number = 1,
     selectedColor?: string,
+    selectedSize?: string,
+    selectedOptions?: string,
   ) => {
     const colorToUse =
       selectedColor ||
-      (product.colors && product.colors.length > 0
+      (!selectedOptions && product.colors && product.colors.length > 0
         ? product.colors[0]
+        : undefined);
+    const sizeToUse =
+      selectedSize ||
+      (!selectedOptions && product.sizes && product.sizes.length > 0
+        ? product.sizes[0]
         : undefined);
     const maxStock = product.stock ?? 15;
 
@@ -362,6 +436,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
         return addDbCart({
           productId: convexProductId as any,
           selectedColor: colorToUse,
+          selectedSize: sizeToUse,
+          selectedOptions,
           quantity,
         });
       }
@@ -370,7 +446,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
       setCart((prevCart) => {
         const existingIndex = prevCart.findIndex(
           (item) =>
-            item.product.id === product.id && item.selectedColor === colorToUse,
+            item.product.id === product.id &&
+            sameOption(item.selectedColor, colorToUse) &&
+            sameOption(item.selectedSize, sizeToUse) &&
+            sameOption(item.selectedOptions, selectedOptions),
         );
 
         if (existingIndex > -1) {
@@ -389,20 +468,33 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
         const initialQty = Math.min(maxStock, Math.max(1, quantity));
         return [
           ...prevCart,
-          { product, selectedColor: colorToUse, quantity: initialQty },
+          {
+            product,
+            selectedColor: colorToUse,
+            selectedSize: sizeToUse,
+            selectedOptions,
+            quantity: initialQty,
+          },
         ];
       });
       return Promise.resolve();
     }
   };
 
-  const removeFromCart = (productId: string, selectedColor?: string) => {
+  const removeFromCart = (
+    productId: string,
+    selectedColor?: string,
+    selectedSize?: string,
+    selectedOptions?: string,
+  ) => {
     if (user) {
       const convexProductId = getConvexProductId(productId);
       if (convexProductId) {
         return removeDbCart({
           productId: convexProductId as any,
           selectedColor,
+          selectedSize,
+          selectedOptions,
         });
       }
       return Promise.resolve();
@@ -412,7 +504,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
           (item) =>
             !(
               item.product.id === productId &&
-              item.selectedColor === selectedColor
+              sameOption(item.selectedColor, selectedColor) &&
+              sameOption(item.selectedSize, selectedSize) &&
+              sameOption(item.selectedOptions, selectedOptions)
             ),
         ),
       );
@@ -424,9 +518,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
     productId: string,
     newQuantity: number,
     selectedColor?: string,
+    selectedSize?: string,
+    selectedOptions?: string,
   ) => {
     if (newQuantity <= 0) {
-      return removeFromCart(productId, selectedColor);
+      return removeFromCart(
+        productId,
+        selectedColor,
+        selectedSize,
+        selectedOptions,
+      );
     }
 
     if (user) {
@@ -435,6 +536,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
         return updateDbQty({
           productId: convexProductId as any,
           selectedColor,
+          selectedSize,
+          selectedOptions,
           quantity: newQuantity,
         });
       }
@@ -444,7 +547,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
         const targetItem = prevCart.find(
           (item) =>
             item.product.id === productId &&
-            item.selectedColor === selectedColor,
+            sameOption(item.selectedColor, selectedColor) &&
+            sameOption(item.selectedSize, selectedSize) &&
+            sameOption(item.selectedOptions, selectedOptions),
         );
         if (targetItem && newQuantity > targetItem.quantity) {
           triggerBounce();
@@ -453,7 +558,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
         return prevCart.map((item) => {
           if (
             item.product.id === productId &&
-            item.selectedColor === selectedColor
+            sameOption(item.selectedColor, selectedColor) &&
+            sameOption(item.selectedSize, selectedSize) &&
+            sameOption(item.selectedOptions, selectedOptions)
           ) {
             const maxStock = item.product.stock ?? 15;
             return { ...item, quantity: Math.min(maxStock, newQuantity) };

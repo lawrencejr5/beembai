@@ -111,6 +111,8 @@ export const createCheckoutOrders = mutation({
         quantity: v.number(),
         weight: v.optional(v.number()),
         color: v.optional(v.string()),
+        size: v.optional(v.string()),
+        selectedOptions: v.optional(v.string()),
         image: v.string(),
       })
     ),
@@ -341,6 +343,8 @@ export const createUnpaidOrder = mutation({
         quantity: v.number(),
         weight: v.optional(v.number()),
         color: v.optional(v.string()),
+        size: v.optional(v.string()),
+        selectedOptions: v.optional(v.string()),
         image: v.string(),
       })
     ),

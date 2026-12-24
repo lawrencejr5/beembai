@@ -11,6 +11,7 @@ export interface Product {
   brand?: string;
   condition?: "New" | "Refurbished" | "Like New";
   colors?: string[];
+  sizes?: string[];
   productDetails?: string[];
   isFeatured?: boolean;
   isNewArrival?: boolean;

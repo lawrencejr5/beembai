@@ -107,7 +107,14 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                           <img src={item.image} alt="" className={styles.productThumb} />
                           <div>
                             <div style={{ fontSize: 13, fontWeight: 600, color: "#282600", maxWidth: 150, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{item.title}</div>
-                            {item.color && <div style={{ fontSize: 11, color: "#9e9970" }}>Color: {item.color}</div>}
+                            {(item as any).selectedOptions ? (
+                              <div style={{ fontSize: 11, color: "#282600", fontWeight: 600 }}>Options: {(item as any).selectedOptions}</div>
+                            ) : (
+                              <>
+                                {item.color && <div style={{ fontSize: 11, color: "#9e9970" }}>Color: {item.color}</div>}
+                                {(item as any).size && <div style={{ fontSize: 11, color: "#282600", fontWeight: 600 }}>Size: {(item as any).size}</div>}
+                              </>
+                            )}
                           </div>
                         </div>
                       </td>

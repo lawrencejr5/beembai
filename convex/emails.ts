@@ -74,6 +74,8 @@ type OrderSummaryItem = {
   quantity: number;
   price: number;
   color?: string;
+  size?: string;
+  selectedOptions?: string;
   storeId?: Id<"stores">;
 };
 
@@ -620,6 +622,8 @@ export const getCheckoutEmailDataInternal = internalQuery({
             quantity: item.quantity,
             price: item.price,
             color: item.color,
+            size: item.size,
+            selectedOptions: item.selectedOptions,
             storeId: item.storeId,
           })),
         };
@@ -692,6 +696,8 @@ export const getSingleOrderEmailDataInternal = internalQuery({
         quantity: item.quantity,
         price: item.price,
         color: item.color,
+        size: item.size,
+        selectedOptions: item.selectedOptions,
         storeId: item.storeId,
       })),
       store,

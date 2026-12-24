@@ -592,10 +592,13 @@ export default function ProductPage({ params }: ProductPageProps) {
   const generateUploadUrl = useMutation(api.store.generateUploadUrl);
   const resolveStorageUrl = useMutation(api.products.resolveStorageUrl);
 
-  // Sync default color selection when product loads
+  // Sync default color & size selection when product loads
   useEffect(() => {
     if (product?.colors && product.colors.length > 0) {
       setSelectedColor(product.colors[0]);
+    }
+    if (product?.sizes && product.sizes.length > 0) {
+      setSelectedSize(product.sizes[0]);
     }
     if (product) {
       setEditTitle(product.title || "");
@@ -742,9 +745,17 @@ export default function ProductPage({ params }: ProductPageProps) {
     (product.colors && product.colors.length > 0
       ? product.colors[0]
       : undefined);
+  const activeSize =
+    selectedSize ||
+    (product.sizes && product.sizes.length > 0
+      ? product.sizes[0]
+      : undefined);
   const currentCartItem = cart.find(
     (item) =>
-      item.product.id === product.id && item.selectedColor === activeColor,
+      item.product.id === product.id &&
+      (item.selectedColor || undefined) === (activeColor || undefined) &&
+      (item.selectedSize || undefined) === (activeSize || undefined) &&
+      !item.selectedOptions,
   );
   const cartQty = currentCartItem?.quantity || 0;
   const maxStock = product.stock ?? 15;
@@ -1195,7 +1206,7 @@ export default function ProductPage({ params }: ProductPageProps) {
                   onClick={async () => {
                     setIsAdding(true);
                     try {
-                      await addToCart(product, 1, activeColor);
+                      await addToCart(product, 1, activeColor, activeSize);
                     } catch (err) {
                       console.error(err);
                     } finally {
@@ -1215,7 +1226,7 @@ export default function ProductPage({ params }: ProductPageProps) {
                     onClick={async () => {
                       setUpdatingAction("decrease");
                       try {
-                        await updateQuantity(product.id, cartQty - 1, activeColor);
+                        await updateQuantity(product.id, cartQty - 1, activeColor, activeSize);
                       } catch (err) {
                         console.error(err);
                       } finally {
@@ -1245,7 +1256,7 @@ export default function ProductPage({ params }: ProductPageProps) {
                     onClick={async () => {
                       setUpdatingAction("increase");
                       try {
-                        await updateQuantity(product.id, cartQty + 1, activeColor);
+                        await updateQuantity(product.id, cartQty + 1, activeColor, activeSize);
                       } catch (err) {
                         console.error(err);
                       } finally {
@@ -1265,7 +1276,7 @@ export default function ProductPage({ params }: ProductPageProps) {
                 type="button"
                 onClick={() => {
                   if (cartQty === 0) {
-                    addToCart(product, 1, activeColor);
+                    addToCart(product, 1, activeColor, activeSize);
                   }
                   router.push("/cart");
                 }}

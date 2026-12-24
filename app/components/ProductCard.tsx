@@ -125,6 +125,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           productId,
           targetItem.quantity - 1,
           targetItem.selectedColor,
+          targetItem.selectedSize,
+          targetItem.selectedOptions,
         );
       } catch (err) {
         console.error(err);
@@ -147,6 +149,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           productId,
           targetItem.quantity + 1,
           targetItem.selectedColor,
+          targetItem.selectedSize,
+          targetItem.selectedOptions,
         );
       } else {
         await addToCart(product, 1);

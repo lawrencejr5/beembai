@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import styles from "./cart.module.css";
-import { useCart } from "@/app/context/CartContext";
+import { useCart, getCartItemKey } from "@/app/context/CartContext";
 import { formatPrice, formatNumber } from "@/app/data/data";
 import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
@@ -230,11 +230,16 @@ export default function CartPage() {
 
             {cart.map((item) => {
               const itemTotal = item.product.price * item.quantity;
-              const itemKey = `${item.product.id}-${item.selectedColor || "default"}`;
+              const itemKey = getCartItemKey(
+                item.product.id,
+                item.selectedColor,
+                item.selectedSize,
+                item.selectedOptions,
+              );
               const isSelected = selectedItemKeys[itemKey] === true;
               return (
                 <div
-                  key={`${item.product.id}-${item.selectedColor || "default"}`}
+                  key={itemKey}
                   className={`${styles.cartItemCard} ${isSelected ? styles.selectedCard : ""}`}
                 >
                   <div className={styles.checkboxWrapper}>
@@ -243,7 +248,12 @@ export default function CartPage() {
                         type="checkbox"
                         checked={isSelected}
                         onChange={() =>
-                          toggleSelectItem(item.product.id, item.selectedColor)
+                          toggleSelectItem(
+                            item.product.id,
+                            item.selectedColor,
+                            item.selectedSize,
+                            item.selectedOptions,
+                          )
                         }
                         className={styles.itemCheckbox}
                       />
@@ -280,10 +290,23 @@ export default function CartPage() {
                         </Link>
 
                         <div className={styles.itemMetaRow}>
-                          {item.selectedColor && (
+                          {item.selectedOptions ? (
                             <span className={styles.colorBadge}>
-                              {item.selectedColor}
+                              {item.selectedOptions}
                             </span>
+                          ) : (
+                            <>
+                              {item.selectedColor && (
+                                <span className={styles.colorBadge}>
+                                  {item.selectedColor}
+                                </span>
+                              )}
+                              {item.selectedSize && (
+                                <span className={styles.colorBadge}>
+                                  Size: {item.selectedSize}
+                                </span>
+                              )}
+                            </>
                           )}
                           <span className={styles.unitPrice}>
                             ₦{formatPrice(item.product.price)} each
@@ -301,6 +324,8 @@ export default function CartPage() {
                                 item.product.id,
                                 item.quantity - 1,
                                 item.selectedColor,
+                                item.selectedSize,
+                                item.selectedOptions,
                               )
                             }
                             className={styles.qtyBtn}
@@ -318,6 +343,8 @@ export default function CartPage() {
                                 item.product.id,
                                 item.quantity + 1,
                                 item.selectedColor,
+                                item.selectedSize,
+                                item.selectedOptions,
                               )
                             }
                             disabled={
@@ -341,6 +368,8 @@ export default function CartPage() {
                               removeFromCart(
                                 item.product.id,
                                 item.selectedColor,
+                                item.selectedSize,
+                                item.selectedOptions,
                               )
                             }
                             className={styles.removeBtn}

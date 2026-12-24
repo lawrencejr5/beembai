@@ -660,15 +660,42 @@ export default function SellerOrderDetailPage() {
                             >
                               {item.title}
                             </span>
-                            {item.color && (
+                            {(item as any).selectedOptions ? (
                               <span
                                 style={{
-                                  fontSize: 11,
-                                  color: "var(--seller-text-secondary)",
+                                  fontSize: 11.5,
+                                  fontWeight: 600,
+                                  color: "var(--seller-text-primary)",
+                                  marginTop: 2,
                                 }}
                               >
-                                Color: {item.color}
+                                Options: {(item as any).selectedOptions}
                               </span>
+                            ) : (
+                              <>
+                                {item.color && (
+                                  <span
+                                    style={{
+                                      fontSize: 11.5,
+                                      fontWeight: 600,
+                                      color: "var(--seller-text-secondary)",
+                                    }}
+                                  >
+                                    Color: {item.color}
+                                  </span>
+                                )}
+                                {(item as any).size && (
+                                  <span
+                                    style={{
+                                      fontSize: 11.5,
+                                      fontWeight: 700,
+                                      color: "var(--seller-text-primary)",
+                                    }}
+                                  >
+                                    Size: {(item as any).size}
+                                  </span>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>

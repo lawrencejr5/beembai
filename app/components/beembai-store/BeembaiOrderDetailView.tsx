@@ -472,9 +472,16 @@ export default function BeembaiOrderDetailView({
                           <img src={item.image} alt="" className={styles.productThumb} />
                           <div>
                             <div style={{ fontSize: 13, fontWeight: 600, color: "#282600", maxWidth: 180, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{item.title}</div>
-                            <div style={{ fontSize: 11, color: "#9e9970", display: "flex", gap: 6, alignItems: "center" }}>
+                            <div style={{ fontSize: 11, color: "#9e9970", display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                               <span>Store: {item.brand || "US Store"}</span>
-                              {item.color && <span>• Color: {item.color}</span>}
+                              {item.selectedOptions ? (
+                                <span style={{ color: "#282600", fontWeight: 600 }}>• {item.selectedOptions}</span>
+                              ) : (
+                                <>
+                                  {item.color && <span style={{ color: "#282600", fontWeight: 600 }}>• Color: {item.color}</span>}
+                                  {item.size && <span style={{ color: "#282600", fontWeight: 600 }}>• Size: {item.size}</span>}
+                                </>
+                              )}
                             </div>
                             {item.buyerNote && (
                               <div

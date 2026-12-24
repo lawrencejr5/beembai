@@ -25,6 +25,8 @@ export default defineSchema({
     userId: v.id("users"),
     productId: v.id("products"),
     selectedColor: v.optional(v.string()),
+    selectedSize: v.optional(v.string()),
+    selectedOptions: v.optional(v.string()),
     quantity: v.number(),
   })
     .index("by_userId", ["userId"])
@@ -184,6 +186,8 @@ export default defineSchema({
         quantity: v.number(),
         weight: v.optional(v.number()),
         color: v.optional(v.string()),
+        size: v.optional(v.string()),
+        selectedOptions: v.optional(v.string()),
         image: v.string(),
       })
     ),

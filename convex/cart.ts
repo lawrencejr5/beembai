@@ -17,11 +17,15 @@ export const getCart = query({
   },
 });
 
+const sameOption = (a?: string, b?: string) => (a || undefined) === (b || undefined);
+
 // Add item to cart or increase quantity
 export const addToCart = mutation({
   args: {
     productId: v.id("products"),
     selectedColor: v.optional(v.string()),
+    selectedSize: v.optional(v.string()),
+    selectedOptions: v.optional(v.string()),
     quantity: v.number(),
   },
   handler: async (ctx, args) => {
@@ -30,13 +34,19 @@ export const addToCart = mutation({
       throw new Error("Unauthorized");
     }
 
-    const existing = await ctx.db
+    const candidates = await ctx.db
       .query("cart")
       .withIndex("by_user_product", (q) =>
         q.eq("userId", userId).eq("productId", args.productId)
       )
-      .filter((q) => q.eq(q.field("selectedColor"), args.selectedColor))
-      .first();
+      .collect();
+
+    const existing = candidates.find(
+      (item) =>
+        sameOption(item.selectedColor, args.selectedColor) &&
+        sameOption(item.selectedSize, args.selectedSize) &&
+        sameOption(item.selectedOptions, args.selectedOptions)
+    );
 
     if (existing) {
       await ctx.db.patch(existing._id, {
@@ -47,6 +57,8 @@ export const addToCart = mutation({
         userId,
         productId: args.productId,
         selectedColor: args.selectedColor,
+        selectedSize: args.selectedSize,
+        selectedOptions: args.selectedOptions,
         quantity: args.quantity,
       });
     }
@@ -58,6 +70,8 @@ export const removeFromCart = mutation({
   args: {
     productId: v.id("products"),
     selectedColor: v.optional(v.string()),
+    selectedSize: v.optional(v.string()),
+    selectedOptions: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -65,13 +79,19 @@ export const removeFromCart = mutation({
       throw new Error("Unauthorized");
     }
 
-    const existing = await ctx.db
+    const candidates = await ctx.db
       .query("cart")
       .withIndex("by_user_product", (q) =>
         q.eq("userId", userId).eq("productId", args.productId)
       )
-      .filter((q) => q.eq(q.field("selectedColor"), args.selectedColor))
-      .first();
+      .collect();
+
+    const existing = candidates.find(
+      (item) =>
+        sameOption(item.selectedColor, args.selectedColor) &&
+        sameOption(item.selectedSize, args.selectedSize) &&
+        sameOption(item.selectedOptions, args.selectedOptions)
+    );
 
     if (existing) {
       await ctx.db.delete(existing._id);
@@ -84,6 +104,8 @@ export const updateQuantity = mutation({
   args: {
     productId: v.id("products"),
     selectedColor: v.optional(v.string()),
+    selectedSize: v.optional(v.string()),
+    selectedOptions: v.optional(v.string()),
     quantity: v.number(),
   },
   handler: async (ctx, args) => {
@@ -92,13 +114,19 @@ export const updateQuantity = mutation({
       throw new Error("Unauthorized");
     }
 
-    const existing = await ctx.db
+    const candidates = await ctx.db
       .query("cart")
       .withIndex("by_user_product", (q) =>
         q.eq("userId", userId).eq("productId", args.productId)
       )
-      .filter((q) => q.eq(q.field("selectedColor"), args.selectedColor))
-      .first();
+      .collect();
+
+    const existing = candidates.find(
+      (item) =>
+        sameOption(item.selectedColor, args.selectedColor) &&
+        sameOption(item.selectedSize, args.selectedSize) &&
+        sameOption(item.selectedOptions, args.selectedOptions)
+    );
 
     if (existing) {
       if (args.quantity <= 0) {
@@ -139,6 +167,8 @@ export const mergeCart = mutation({
       v.object({
         productId: v.id("products"),
         selectedColor: v.optional(v.string()),
+        selectedSize: v.optional(v.string()),
+        selectedOptions: v.optional(v.string()),
         quantity: v.number(),
       })
     ),
@@ -150,13 +180,19 @@ export const mergeCart = mutation({
     }
 
     for (const item of args.items) {
-      const existing = await ctx.db
+      const candidates = await ctx.db
         .query("cart")
         .withIndex("by_user_product", (q) =>
           q.eq("userId", userId).eq("productId", item.productId)
         )
-        .filter((q) => q.eq(q.field("selectedColor"), item.selectedColor))
-        .first();
+        .collect();
+
+      const existing = candidates.find(
+        (c) =>
+          sameOption(c.selectedColor, item.selectedColor) &&
+          sameOption(c.selectedSize, item.selectedSize) &&
+          sameOption(c.selectedOptions, item.selectedOptions)
+      );
 
       if (existing) {
         await ctx.db.patch(existing._id, {
@@ -167,6 +203,8 @@ export const mergeCart = mutation({
           userId,
           productId: item.productId,
           selectedColor: item.selectedColor,
+          selectedSize: item.selectedSize,
+          selectedOptions: item.selectedOptions,
           quantity: item.quantity,
         });
       }

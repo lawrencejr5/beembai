@@ -72,19 +72,35 @@ function renderKeyValueRows(
     </table>`;
 }
 
-function renderItemsTable(
-  items: Array<{ title: string; quantity: number; price: number; color?: string }>,
-): string {
+type EmailOrderItem = {
+  title: string;
+  quantity: number;
+  price: number;
+  color?: string;
+  size?: string;
+  selectedOptions?: string;
+};
+
+function formatItemOptionsText(item: EmailOrderItem): string {
+  if (item.selectedOptions) return item.selectedOptions;
+  const parts: string[] = [];
+  if (item.color) parts.push(`Color: ${item.color}`);
+  if (item.size) parts.push(`Size: ${item.size}`);
+  return parts.join(" • ");
+}
+
+function renderItemsTable(items: EmailOrderItem[]): string {
   const rows = items
     .map((item) => {
-      const colorNote = item.color
-        ? `<div style="font-size:12px;color:${COLORS.oliveGray};margin-top:2px;">Variant: ${escapeHtml(item.color)}</div>`
+      const optionsText = formatItemOptionsText(item);
+      const optionsNote = optionsText
+        ? `<div style="font-size:12px;color:${COLORS.oliveGray};margin-top:2px;">Options: ${escapeHtml(optionsText)}</div>`
         : "";
       return `
         <tr>
           <td style="padding:10px 0;border-bottom:1px solid ${COLORS.border};font-size:14px;color:${COLORS.papyrus};">
             <div style="font-weight:600;">${escapeHtml(item.title)}</div>
-            ${colorNote}
+            ${optionsNote}
             <div style="font-size:12px;color:${COLORS.oliveGray};margin-top:2px;">Qty: ${item.quantity} × ${escapeHtml(formatNaira(item.price))}</div>
           </td>
           <td style="padding:10px 0 10px 12px;border-bottom:1px solid ${COLORS.border};font-size:14px;font-weight:600;color:${COLORS.papyrus};text-align:right;vertical-align:top;white-space:nowrap;">
@@ -250,7 +266,7 @@ export function customerOrderConfirmedEmail(params: {
     storeName: string;
     isImportOrder?: boolean;
     subtotal: number;
-    items: Array<{ title: string; quantity: number; price: number; color?: string }>;
+    items: EmailOrderItem[];
   }>;
   ordersUrl: string;
 }): EmailTemplate {
@@ -299,7 +315,10 @@ export function customerOrderConfirmedEmail(params: {
       (g) =>
         `- ${g.storeName}:\n` +
         g.items
-          .map((i) => `  * ${i.quantity}x ${i.title} (${formatNaira(i.price * i.quantity)})`)
+          .map((i) => {
+            const opts = formatItemOptionsText(i);
+            return `  * ${i.quantity}x ${i.title}${opts ? ` [${opts}]` : ""} (${formatNaira(i.price * i.quantity)})`;
+          })
           .join("\n"),
     )
     .join("\n");
@@ -315,7 +334,7 @@ export function sellerNewOrderEmail(params: {
   buyerName: string;
   destination: string;
   shippingMethod: string;
-  items: Array<{ title: string; quantity: number; price: number; color?: string }>;
+  items: EmailOrderItem[];
   subtotal: number;
   orderUrl: string;
 }): EmailTemplate {
@@ -352,7 +371,10 @@ export function sellerNewOrderEmail(params: {
   });
 
   const itemLines = params.items
-    .map((i) => `- ${i.quantity}x ${i.title} (${formatNaira(i.price * i.quantity)})`)
+    .map((i) => {
+      const opts = formatItemOptionsText(i);
+      return `- ${i.quantity}x ${i.title}${opts ? ` [${opts}]` : ""} (${formatNaira(i.price * i.quantity)})`;
+    })
     .join("\n");
 
   const text = `New Paid Order #${params.shortRef} for ${params.storeName}\nCustomer: ${params.buyerName}\nDestination: ${params.destination}\nEarnings (Escrow): ${formatNaira(params.subtotal)}\n\nItems:\n${itemLines}\n\nManage order: ${params.orderUrl}`;

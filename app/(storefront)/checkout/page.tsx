@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import styles from "./checkout.module.css";
-import { useCart } from "@/app/context/CartContext";
+import { useCart, getCartItemKey } from "@/app/context/CartContext";
 import { formatPrice } from "@/app/data/data";
 import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "@/convex/_generated/api";
@@ -826,6 +826,8 @@ export default function CheckoutPage() {
           price: item.product.price,
           quantity: item.quantity,
           color: item.selectedColor,
+          size: item.selectedSize,
+          selectedOptions: item.selectedOptions,
           image: item.product.image,
         };
       });
@@ -2261,7 +2263,12 @@ export default function CheckoutPage() {
 
             <div className={styles.checkoutItemsList}>
               {cart.map((item) => {
-                const itemKey = `${item.product.id}-${item.selectedColor || "default"}`;
+                const itemKey = getCartItemKey(
+                  item.product.id,
+                  item.selectedColor,
+                  item.selectedSize,
+                  item.selectedOptions,
+                );
                 const isSelected = selectedItemKeys[itemKey] === true;
                 return (
                   <div
@@ -2273,7 +2280,12 @@ export default function CheckoutPage() {
                         type="checkbox"
                         checked={isSelected}
                         onChange={() =>
-                          toggleSelectItem(item.product.id, item.selectedColor)
+                          toggleSelectItem(
+                            item.product.id,
+                            item.selectedColor,
+                            item.selectedSize,
+                            item.selectedOptions,
+                          )
                         }
                         className={styles.itemCheckbox}
                         disabled={isProcessing}
@@ -2294,7 +2306,17 @@ export default function CheckoutPage() {
                       </span>
                       <span className={styles.itemRowMeta}>
                         Qty: {item.quantity}{" "}
-                        {item.selectedColor ? `| ${item.selectedColor}` : ""}
+                        {item.selectedOptions
+                          ? `| ${item.selectedOptions}`
+                          : [
+                              item.selectedColor ? item.selectedColor : null,
+                              item.selectedSize
+                                ? `Size: ${item.selectedSize}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .map((part) => `| ${part}`)
+                              .join(" ")}
                       </span>
                     </div>
                     <span className={styles.itemRowPrice}>

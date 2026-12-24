@@ -655,6 +655,13 @@ export default function BuyFromAbroad() {
         buyerNote: trimmedNote || undefined,
       });
 
+      const matchedColor = productOptions.find(
+        (g) => /color|colour/i.test(g.name) && !!selectedOptions[g.name],
+      );
+      const matchedSize = productOptions.find(
+        (g) => /size/i.test(g.name) && !!selectedOptions[g.name],
+      );
+
       // Add to cart context (Convex or Guest)
       await addToCart(
         {
@@ -672,6 +679,8 @@ export default function BuyFromAbroad() {
           originCountry: scrapedProduct.originCountry,
         },
         1,
+        matchedColor ? selectedOptions[matchedColor.name] : undefined,
+        matchedSize ? selectedOptions[matchedSize.name] : undefined,
         selectedOptionsSummary || undefined,
       );
 

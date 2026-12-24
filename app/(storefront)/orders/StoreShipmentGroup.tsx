@@ -240,7 +240,16 @@ export default function StoreShipmentGroup({
                 <div className={styles.itemRowInfo}>
                   <span className={styles.itemRowTitle}>{item.title}</span>
                   <span className={styles.itemRowMeta}>
-                    Qty: {item.quantity} {item.color ? `| Color: ${item.color}` : ""}
+                    Qty: {item.quantity}{" "}
+                    {item.selectedOptions
+                      ? `| ${item.selectedOptions}`
+                      : [
+                          item.color ? `Color: ${item.color}` : null,
+                          item.size ? `Size: ${item.size}` : null,
+                        ]
+                          .filter(Boolean)
+                          .map((part) => `| ${part}`)
+                          .join(" ")}
                   </span>
                 </div>
                 <span className={styles.itemRowPrice}>
