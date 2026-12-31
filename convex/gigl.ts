@@ -323,6 +323,8 @@ function unwrapGiglPayload(response: any): {
 
 export interface GIGLPriceBreakdown {
   grandTotal: number;
+  rawGrandTotal: number;
+  priceMultiplier: number;
   deliveryPrice: number;
   deliveryOptionPrice: number;
   vat: number;
@@ -331,6 +333,16 @@ export interface GIGLPriceBreakdown {
   surchargeFee: number;
   pickupCharge: number;
   currency: string;
+}
+
+function getGiglPriceMultiplier(): number {
+  const raw = process.env.GIGL_PRICE_MULTIPLIER;
+  if (!raw) return 1.0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 5) {
+    return 1.0;
+  }
+  return parsed;
 }
 
 function parsePriceV3Response(response: any): GIGLPriceBreakdown {
@@ -344,28 +356,44 @@ function parsePriceV3Response(response: any): GIGLPriceBreakdown {
 
   const deliveryPrice = Number(data.DeliveryPrice ?? data.DeliverPrice ?? 0) || 0;
   const deliveryOptionPrice = Number(data.DeliveryOptionPrice ?? 0) || 0;
-  const vat = Number(data.Vat ?? 0) || 0;
+  // GIGL /price/v3 returns VatPrice & PickupPrice (older endpoints used Vat & PickupCharge)
+  const vat = Number(data.VatPrice ?? data.Vat ?? 0) || 0;
   const discount = Number(data.Discount ?? 0) || 0;
   const insurancePrice = Number(data.InsurancePrice ?? data.InsuranceValue ?? 0) || 0;
   const surchargeFee = Number(data.SurchargeFee ?? 0) || 0;
-  const pickupCharge = Number(data.PickupCharge ?? 0) || 0;
+  const pickupCharge = Number(data.PickupPrice ?? data.PickupCharge ?? 0) || 0;
 
-  const rawGrandTotal = Number(data.GrandTotal);
-  const computedTotal =
-    deliveryPrice +
-    deliveryOptionPrice +
-    vat +
-    insurancePrice +
-    surchargeFee +
-    pickupCharge -
-    discount;
+  const rawGrandTotalNum = Number(data.GrandTotal);
+  const rawGrandTotal =
+    Number.isFinite(rawGrandTotalNum) && rawGrandTotalNum > 0
+      ? Number(rawGrandTotalNum.toFixed(2))
+      : Math.max(
+          0,
+          Number(
+            (
+              deliveryPrice +
+              deliveryOptionPrice +
+              vat +
+              insurancePrice +
+              surchargeFee +
+              pickupCharge -
+              discount
+            ).toFixed(2),
+          ),
+        );
 
+  // Exclude unbilled /price/v3 add-ons (InsurancePrice, SurchargeFee, PickupPrice) by default;
+  // fall back to rawGrandTotal only if DeliveryPrice is absent.
+  const netDeliveryBase =
+    deliveryPrice > 0
+      ? Math.max(0, deliveryPrice - discount + vat + deliveryOptionPrice)
+      : rawGrandTotal;
+
+  const priceMultiplier = getGiglPriceMultiplier();
   const grandTotal =
-    Number.isFinite(rawGrandTotal) && rawGrandTotal > 0
-      ? Math.ceil(rawGrandTotal)
-      : Number.isFinite(computedTotal) && computedTotal > 0
-        ? Math.ceil(computedTotal)
-        : 0;
+    Number.isFinite(netDeliveryBase) && netDeliveryBase > 0
+      ? Math.ceil(netDeliveryBase * priceMultiplier)
+      : 0;
 
   if (grandTotal <= 0) {
     throw new Error(
@@ -375,9 +403,11 @@ function parsePriceV3Response(response: any): GIGLPriceBreakdown {
 
   return {
     grandTotal,
+    rawGrandTotal,
+    priceMultiplier,
     deliveryPrice: Math.round(deliveryPrice),
     deliveryOptionPrice: Math.round(deliveryOptionPrice),
-    vat: Math.round(vat),
+    vat: Number(vat.toFixed(2)),
     discount: Math.round(discount),
     insurancePrice: Math.round(insurancePrice),
     surchargeFee: Math.round(surchargeFee),
@@ -443,6 +473,8 @@ interface DomesticParcelItem {
   price: number;
   quantity: number;
   weightKg: number;
+  rawWeight?: string;
+  weightClass?: string;
 }
 
 /**
@@ -501,6 +533,23 @@ function buildDomesticParcelSummary(items: DomesticParcelItem[]) {
   };
 }
 
+interface PriceV3DebugContext {
+  caller: string;
+  tier: "pickup" | "doorstep" | "express";
+  storeName?: string;
+  storeId?: string | null;
+  senderCoordSource?: string;
+  receiverCoordSource?: string;
+  rawItems?: Array<{
+    title: string;
+    qty: number;
+    price: number;
+    weightKg: number;
+    rawWeight?: string;
+    weightClass?: string;
+  }>;
+}
+
 /**
  * Calls GIGL POST /price/v3 strictly adhering to the postPriceV3 OpenAPI schema
  * (additionalProperties: false — no CustomerCode / CustomerType).
@@ -518,6 +567,7 @@ async function fetchGiglPriceV3(
     pickUpOptions: 0 | 1;
     isPriorityShipment: boolean;
     shipmentItems: ReturnType<typeof buildDomesticParcelSummary>["shipmentItems"];
+    debugContext?: PriceV3DebugContext;
   },
 ): Promise<GIGLPriceBreakdown> {
   const payload: Record<string, unknown> = {
@@ -544,12 +594,57 @@ async function fetchGiglPriceV3(
     payload.ReceiverAddress = params.receiverAddress.trim().slice(0, 500);
   }
 
-  const response = await giglFetch(ctx, "/price/v3", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  const startedAt = Date.now();
+  const caller = params.debugContext?.caller ?? "unknown";
+  const tier = params.debugContext?.tier ?? "unknown";
 
-  return parsePriceV3Response(response);
+  console.log(
+    "[GIGL:PRICE_V3:REQUEST]",
+    JSON.stringify({
+      caller,
+      tier,
+      storeName: params.debugContext?.storeName,
+      storeId: params.debugContext?.storeId,
+      senderCoordSource: params.debugContext?.senderCoordSource,
+      receiverCoordSource: params.debugContext?.receiverCoordSource,
+      rawItems: params.debugContext?.rawItems,
+      payload,
+    }),
+  );
+
+  try {
+    const response = await giglFetch(ctx, "/price/v3", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+
+    const breakdown = parsePriceV3Response(response);
+    console.log(
+      "[GIGL:PRICE_V3:RESPONSE]",
+      JSON.stringify({
+        caller,
+        tier,
+        storeName: params.debugContext?.storeName,
+        durationMs: Date.now() - startedAt,
+        breakdown,
+        rawData: unwrapGiglPayload(response).data,
+      }),
+    );
+
+    return breakdown;
+  } catch (err: unknown) {
+    console.error(
+      "[GIGL:PRICE_V3:ERROR]",
+      JSON.stringify({
+        caller,
+        tier,
+        storeName: params.debugContext?.storeName,
+        durationMs: Date.now() - startedAt,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    throw err;
+  }
 }
 
 // ── Internal DB Helpers for Server-Authoritative Shipping ──
@@ -618,6 +713,8 @@ export const resolveCartShippingGroupsInternal = internalQuery({
         price: product.price,
         quantity: Math.max(1, Math.round(input.quantity)),
         weightKg: parseWeightKg(product.weight, product.weightClass),
+        rawWeight: product.weight,
+        weightClass: product.weightClass,
       });
       groupsMap.set(storeKey, existing);
     }
@@ -786,11 +883,19 @@ export const calculateCartShippingFees = action({
     );
 
     // Resolve receiver doorstep coordinates (use passed coords or geocode once)
+    let receiverDoorstepCoordSource = "station_centroid";
     let resolvedReceiverCoords: { latitude: number; longitude: number } | null =
+      null;
+    if (
       typeof args.receiverLatitude === "number" &&
       typeof args.receiverLongitude === "number"
-        ? { latitude: args.receiverLatitude, longitude: args.receiverLongitude }
-        : null;
+    ) {
+      resolvedReceiverCoords = {
+        latitude: args.receiverLatitude,
+        longitude: args.receiverLongitude,
+      };
+      receiverDoorstepCoordSource = "client_passed";
+    }
 
     const fullReceiverAddress =
       [args.receiverAddress, args.receiverLga, args.receiverCity, args.receiverState, "Nigeria"]
@@ -807,6 +912,9 @@ export const calculateCartShippingFees = action({
         .filter(Boolean)
         .join(", ");
       resolvedReceiverCoords = await geocodeNigeriaAddress(geocodeTarget);
+      if (resolvedReceiverCoords) {
+        receiverDoorstepCoordSource = "nominatim_geocoded";
+      }
     }
 
     const doorstepReceiverLocation = resolvedReceiverCoords
@@ -819,17 +927,21 @@ export const calculateCartShippingFees = action({
           Longitude: receiverStation.longitude,
         };
 
-    const pickupReceiverLocation =
+    const hasPickupStationCoords =
       typeof args.pickupStationLatitude === "number" &&
-      typeof args.pickupStationLongitude === "number"
-        ? {
-            Latitude: args.pickupStationLatitude,
-            Longitude: args.pickupStationLongitude,
-          }
-        : {
-            Latitude: receiverStation.latitude,
-            Longitude: receiverStation.longitude,
-          };
+      typeof args.pickupStationLongitude === "number";
+    const pickupReceiverCoordSource = hasPickupStationCoords
+      ? "service_centre"
+      : "station_centroid";
+    const pickupReceiverLocation = hasPickupStationCoords
+      ? {
+          Latitude: args.pickupStationLatitude!,
+          Longitude: args.pickupStationLongitude!,
+        }
+      : {
+          Latitude: receiverStation.latitude,
+          Longitude: receiverStation.longitude,
+        };
 
     const pickupReceiverAddress =
       args.pickupStationAddress
@@ -847,11 +959,16 @@ export const calculateCartShippingFees = action({
           // Resolve & cache sender store coordinates if missing
           let senderLat = group.senderLatitude;
           let senderLng = group.senderLongitude;
+          let senderCoordSource =
+            typeof senderLat === "number" && typeof senderLng === "number"
+              ? "cached_store_db"
+              : "station_centroid";
           if (typeof senderLat !== "number" || typeof senderLng !== "number") {
             const geocoded = await geocodeNigeriaAddress(group.senderAddress);
             if (geocoded) {
               senderLat = geocoded.latitude;
               senderLng = geocoded.longitude;
+              senderCoordSource = "nominatim_geocoded";
               if (group.storeId) {
                 const _cached: null = await ctx.runMutation(
                   internal.gigl.cacheStoreCoordinatesInternal,
@@ -877,6 +994,14 @@ export const calculateCartShippingFees = action({
           const parcel = buildDomesticParcelSummary(group.items);
           const isInterstate =
             senderStation.stationId !== receiverStation.stationId;
+          const rawItems = group.items.map((item) => ({
+            title: item.title.slice(0, 40),
+            qty: item.quantity,
+            price: item.price,
+            weightKg: item.weightKg,
+            rawWeight: item.rawWeight,
+            weightClass: item.weightClass,
+          }));
 
           const [pickupResult, doorstepResult, expressResult] =
             await Promise.allSettled([
@@ -891,6 +1016,15 @@ export const calculateCartShippingFees = action({
                 pickUpOptions: 1, // ServiceCentre
                 isPriorityShipment: false,
                 shipmentItems: parcel.shipmentItems,
+                debugContext: {
+                  caller: "calculateCartShippingFees",
+                  tier: "pickup",
+                  storeName: group.storeName,
+                  storeId: group.storeId ?? null,
+                  senderCoordSource,
+                  receiverCoordSource: pickupReceiverCoordSource,
+                  rawItems,
+                },
               }),
               fetchGiglPriceV3(ctx, {
                 senderStation,
@@ -903,6 +1037,15 @@ export const calculateCartShippingFees = action({
                 pickUpOptions: 0, // HomeDelivery
                 isPriorityShipment: false,
                 shipmentItems: parcel.shipmentItems,
+                debugContext: {
+                  caller: "calculateCartShippingFees",
+                  tier: "doorstep",
+                  storeName: group.storeName,
+                  storeId: group.storeId ?? null,
+                  senderCoordSource,
+                  receiverCoordSource: receiverDoorstepCoordSource,
+                  rawItems,
+                },
               }),
               fetchGiglPriceV3(ctx, {
                 senderStation,
@@ -915,6 +1058,15 @@ export const calculateCartShippingFees = action({
                 pickUpOptions: 0, // HomeDelivery
                 isPriorityShipment: true,
                 shipmentItems: parcel.shipmentItems,
+                debugContext: {
+                  caller: "calculateCartShippingFees",
+                  tier: "express",
+                  storeName: group.storeName,
+                  storeId: group.storeId ?? null,
+                  senderCoordSource,
+                  receiverCoordSource: receiverDoorstepCoordSource,
+                  rawItems,
+                },
               }),
             ]);
 
@@ -993,6 +1145,42 @@ export const calculateCartShippingFees = action({
         : null;
       const totalWeight = Number(
         storeQuotes.reduce((s, q) => s + q.totalWeight, 0).toFixed(2),
+      );
+
+      console.log(
+        "[GIGL:CART_QUOTE:SUMMARY]",
+        JSON.stringify({
+          receiverStation: receiverStation.stationName,
+          pickupFee,
+          doorstepFee,
+          expressFee,
+          totalWeight,
+          stores: storeQuotes.map((q) => ({
+            storeName: q.storeName,
+            route: `${q.senderStation}->${q.receiverStation}`,
+            weight: q.totalWeight,
+            pickup: q.snapshots.pickup
+              ? {
+                  grandTotal: q.snapshots.pickup.grandTotal,
+                  delivery: q.snapshots.pickup.deliveryPrice,
+                  surcharge: q.snapshots.pickup.surchargeFee,
+                  insurance: q.snapshots.pickup.insurancePrice,
+                  vat: q.snapshots.pickup.vat,
+                  discount: q.snapshots.pickup.discount,
+                }
+              : null,
+            doorstep: q.snapshots.doorstep
+              ? {
+                  grandTotal: q.snapshots.doorstep.grandTotal,
+                  delivery: q.snapshots.doorstep.deliveryPrice,
+                  surcharge: q.snapshots.doorstep.surchargeFee,
+                  insurance: q.snapshots.doorstep.insurancePrice,
+                  vat: q.snapshots.doorstep.vat,
+                  discount: q.snapshots.doorstep.discount,
+                }
+              : null,
+          })),
+        }),
       );
 
       return {
@@ -1098,6 +1286,13 @@ export const calculateShippingFee = action({
       senderStation.stationId !== receiverStation.stationId;
 
     try {
+      const rawItems = args.items.map((item) => ({
+        title: item.title.slice(0, 40),
+        qty: item.quantity,
+        price: item.price,
+        weightKg: parseWeightKg(item.weight),
+        rawWeight: item.weight !== undefined ? String(item.weight) : undefined,
+      }));
       const [pickupResult, doorstepResult, expressResult] =
         await Promise.allSettled([
           fetchGiglPriceV3(ctx, {
@@ -1111,6 +1306,13 @@ export const calculateShippingFee = action({
             pickUpOptions: 1,
             isPriorityShipment: false,
             shipmentItems: parcel.shipmentItems,
+            debugContext: {
+              caller: "calculateShippingFee",
+              tier: "pickup",
+              senderCoordSource: "station_centroid",
+              receiverCoordSource: "station_centroid",
+              rawItems,
+            },
           }),
           fetchGiglPriceV3(ctx, {
             senderStation,
@@ -1123,6 +1325,13 @@ export const calculateShippingFee = action({
             pickUpOptions: 0,
             isPriorityShipment: false,
             shipmentItems: parcel.shipmentItems,
+            debugContext: {
+              caller: "calculateShippingFee",
+              tier: "doorstep",
+              senderCoordSource: "station_centroid",
+              receiverCoordSource: "station_centroid",
+              rawItems,
+            },
           }),
           fetchGiglPriceV3(ctx, {
             senderStation,
@@ -1135,6 +1344,13 @@ export const calculateShippingFee = action({
             pickUpOptions: 0,
             isPriorityShipment: true,
             shipmentItems: parcel.shipmentItems,
+            debugContext: {
+              caller: "calculateShippingFee",
+              tier: "express",
+              senderCoordSource: "station_centroid",
+              receiverCoordSource: "station_centroid",
+              rawItems,
+            },
           }),
         ]);
 
@@ -1853,6 +2069,28 @@ export const createShipmentForOrder = action({
       ShipmentItems: parcel.shipmentItems,
     };
 
+    console.log(
+      "[GIGL:CAPTURE:REQUEST]",
+      JSON.stringify({
+        orderId: args.orderId,
+        storeId: args.storeId ?? null,
+        shippingMethod: order.shippingMethod,
+        buyerPaidShippingFee: order.shippingFee,
+        payload: {
+          SenderDetails: {
+            ...payload.SenderDetails,
+            SenderPhoneNumber: "[redacted]",
+          },
+          ReceiverDetails: {
+            ...payload.ReceiverDetails,
+            ReceiverPhoneNumber: "[redacted]",
+          },
+          ShipmentDetails: payload.ShipmentDetails,
+          ShipmentItems: payload.ShipmentItems,
+        },
+      }),
+    );
+
     const response = await giglFetch(ctx, "/capture/preshipment", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -1922,6 +2160,24 @@ export const createShipmentForOrder = action({
         auditErr instanceof Error ? auditErr.message : auditErr,
       );
     }
+
+    console.log(
+      "[GIGL:CAPTURE:COMPARE]",
+      JSON.stringify({
+        orderId: args.orderId,
+        waybill: String(waybill),
+        shippingMethod: order.shippingMethod,
+        dispatchedWeight: parcel.totalWeight,
+        dispatchedVehicleType: parcel.vehicleType,
+        quotedShippingFee: order.shippingFee,
+        quotedSnapshot: order.giglQuoteSnapshot ?? null,
+        billed: preshipmentAudit,
+        diff:
+          preshipmentAudit && typeof preshipmentAudit.grandTotal === "number"
+            ? Math.round(preshipmentAudit.grandTotal - (order.shippingFee ?? 0))
+            : null,
+      }),
+    );
 
     // 4. Update order with generated Waybill & billing details
     await ctx.runMutation(internal.gigl.attachOrderWaybillInternal, {
